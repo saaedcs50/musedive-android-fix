@@ -15,6 +15,7 @@ export default {
 export class Phone extends DurableObject {
   pending = new Map();
   last = null;
+  repliedAt = 0;
 
   async fetch(req) {
     const path = new URL(req.url).pathname;
@@ -61,6 +62,9 @@ export class Phone extends DurableObject {
     const ws = this.socket();
     if (!ws) return fail("phone offline: check the accessibility service and internet");
     const id = crypto.randomUUID();
+    const started = Date.now();
+    // Time since the previous answer left: the model's turn plus Muse <-> Worker travel.
+    const gap_ms = this.repliedAt ? started - this.repliedAt : null;
     const result = await new Promise((resolve) => {
       const timer = setTimeout(() => resolve({ ok: false, error: "phone timeout; check the screen before retrying" }), defs[command].timeout_ms + 5000);
       this.pending.set(id, (r) => { clearTimeout(timer); resolve(r); });
@@ -68,6 +72,11 @@ export class Phone extends DurableObject {
     });
     this.pending.delete(id);
     this.last = { command, ok: result.ok === true, error: result.error ?? null, at: new Date().toISOString() };
+    this.repliedAt = Date.now();
+    const total_ms = this.repliedAt - started;
+    const { phone_ms = null } = result;
+    result.timing = { gap_ms, phone_ms, relay_ms: phone_ms === null ? null : total_ms - phone_ms };
+    delete result.phone_ms;
     const content = [];
     const p = result.payload;
     if (p?.data_base64) {
@@ -81,6 +90,6 @@ export class Phone extends DurableObject {
   async webSocketMessage(ws, data) {
     const msg = JSON.parse(data);
     if (msg.tools) await this.ctx.storage.put("tools", msg.tools);
-    else this.pending.get(msg.id)?.(msg.result);
+    else this.pending.get(msg.id)?.({ ...msg.result, phone_ms: msg.phone_ms });
   }
 }

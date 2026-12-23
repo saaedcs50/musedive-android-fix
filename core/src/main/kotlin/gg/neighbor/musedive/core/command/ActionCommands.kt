@@ -96,7 +96,8 @@ internal class ActionCommands(
         if (!phone.swipe(from.x, from.y, to.x, to.y, SwipeGeometry.durationMs(p.int("speed")))) {
             return fail("swipe failed: the gesture could not be delivered")
         }
-        return results.finish(start, before)
+        val fixedMs = p.number("wait_s")?.coerceIn(0.1, 5.0)?.let { (it * 1000).toLong() }
+        return results.finish(start, before, fixedMs = fixedMs)
     }
 
     suspend fun back(): JsonObject {

@@ -19,7 +19,10 @@ class BridgeActivity : Activity() {
             setText(prefs.getString("key", ""))
         }
         val state = TextView(this)
-        fun show() { state.text = "Status: " + prefs.getString("status", "not configured") }
+        fun show(stopped: Boolean = prefs.getBoolean("stopped", false)) {
+            state.text = "Status: " + prefs.getString("status", "not configured") +
+                if (stopped) "\nمتوقف: Muse مش هيقدر يتحكم. اضغط استئناف" else ""
+        }
         val save = Button(this).apply {
             text = "Save and connect"
             setOnClickListener {
@@ -34,7 +37,7 @@ class BridgeActivity : Activity() {
             text = label
             setOnClickListener {
                 sendBroadcast(Intent(this@BridgeActivity, BridgeReceiver::class.java).setAction(action))
-                state.text = label
+                show(stopped = action == BridgeReceiver.STOP) // the broadcast is handled later
             }
         }
         val halt = control("إيقاف", BridgeReceiver.STOP)

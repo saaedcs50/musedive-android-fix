@@ -60,7 +60,7 @@ class AccessibilityPhone(context: Context) : PhoneActions {
         val s = service ?: return emptySet()
         val windows = runCatching { s.windows }.getOrDefault(emptyList())
             .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-            .mapNotNull { it.root?.packageName?.toString() }
+            .mapNotNull { policyPackage(it, it.root?.packageName?.toString(), display) }
         return windows.toSet() + setOfNotNull(activePackage())
     }
 

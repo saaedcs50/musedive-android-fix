@@ -37,31 +37,3 @@ account, network, or Muse server-side gadget readiness (possibly geographic).
    config fetch, or local Bluetooth stack?
 3. Any flaw in the relay/BLE advertisement code in this fork that would stop
    discovery once the Muse scanner works?
-
-## Update 2026-12-23: bridge works, side button built, last mile missing
-
-The MCP bridge from Claude's patch is deployed and verified end to end:
-Cloudflare Worker `musedive-bridge` (Durable Object) relays MCP tool calls
-over WebSocket to MuseDive on the owner's Note20. Muse reads the screen,
-taps, types and opens apps through it (12 tools). A side button was then
-built into the app (`bridge/SideButton.kt`): avatar edge tab, no blur/dim,
-icon-only menu, composer/voice/call panels expanding in place, call
-minimizing to the tab with a live badge, size/opacity sliders.
-
-### The remaining problem (owner's actual goal)
-Pressing message / voice / call on the side button must complete WITHOUT
-opening the Muse app and without leaving the app currently on screen.
-Today the composer/voice/call UI exists, but sending opens the Muse app
-to finish, because there is no official channel for an external app to post
-into a Muse conversation or start its voice call.
-
-### Question for Claude
-Design the last mile: a private channel through the existing Worker so a
-message/voice note/call from the side button reaches the Muse agent and
-the reply appears as an overlay on the current app. Consider: inbox queue
-in the Durable Object, how the agent gets woken to read/reply (polling,
-hooks, cron), reply delivery back over the existing phone WebSocket as a
-new command (e.g. `overlay.reply`), voice recording upload + transcription
-+ TTS reply, and a turn-based voice "call" loop. Keep both keys' auth
-model, owner Stop switch, and blocked-apps policy intact. Concrete code
-(patch) preferred over advice.

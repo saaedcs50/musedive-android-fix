@@ -11,7 +11,9 @@ import gg.neighbor.musedive.R
 import gg.neighbor.musedive.a11y.AccessibilityPhone
 import gg.neighbor.musedive.a11y.AndroidClock
 import gg.neighbor.musedive.core.command.PhoneDispatcher
+import gg.neighbor.musedive.core.link.DeviceGuide
 import gg.neighbor.musedive.core.link.GadgetTools
+import gg.neighbor.musedive.core.link.LinkResult
 import gg.neighbor.musedive.museDive
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
@@ -31,6 +33,7 @@ class Bridge(private val context: Context) {
         owner = {
             val p = app.prefs.policy.value
             p.copy(paused = p.paused || !app.prefs.agreed.value || prefs.getBoolean("stopped", false), blockedPackages = p.blockedPackages + BuildConfig.APPLICATION_ID)
+                .hidingPanels(p.blockedPackages)
         },
     )
     private var socket: WebSocket? = null
@@ -63,7 +66,8 @@ class Bridge(private val context: Context) {
                     val command = msg.getValue("command").jsonPrimitive.content
                     val result = try {
                         if (command == "device.guide") {
-                            failure("guide not available over the bridge; use phone_screen first")
+                            // Static text, the same answer the gadget link gives.
+                            LinkResult.ok(buildJsonObject { put("format", "markdown"); put("guide", DeviceGuide.text) })
                         } else {
                             dispatcher.handle(command, msg["params"]?.jsonObject ?: JsonObject(emptyMap()))
                         }
@@ -78,12 +82,20 @@ class Bridge(private val context: Context) {
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
-                if (code != 4000) again(webSocket, "closed $code")
+                if (code != 4000) again(webSocket, "closed $code") else replaced(webSocket)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
                 again(webSocket, "error ${response?.code ?: t.javaClass.simpleName}")
         })
+    }
+
+    /** Another device connected with this key. Not retried, so the two do not keep pushing each other off. */
+    @Synchronized
+    private fun replaced(from: WebSocket) {
+        if (from !== socket || !scope.isActive) return
+        status("replaced by another device: tap Save and connect")
+        dispatcher.museGone()
     }
 
     @Synchronized

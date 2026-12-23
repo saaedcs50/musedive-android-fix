@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import gg.neighbor.musedive.BuildConfig
 import gg.neighbor.musedive.R
 import gg.neighbor.musedive.a11y.AccessibilityPhone
@@ -55,11 +56,12 @@ class Bridge(private val context: Context) {
         status("connecting")
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(buildJsonObject { put("tools", GadgetTools.commands) }.toString())
+                webSocket.send(buildJsonObject { put("tools", bridgeTools()) }.toString())
                 status("connected")
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                val received = SystemClock.elapsedRealtime()
                 scope.launch {
                     val msg = Json.parseToJsonElement(text).jsonObject
                     val id = msg.getValue("id")
@@ -69,14 +71,14 @@ class Bridge(private val context: Context) {
                             // Static text, the same answer the gadget link gives.
                             LinkResult.ok(buildJsonObject { put("format", "markdown"); put("guide", DeviceGuide.text) })
                         } else {
-                            dispatcher.handle(command, msg["params"]?.jsonObject ?: JsonObject(emptyMap()))
+                            perform(command, msg["params"]?.jsonObject ?: JsonObject(emptyMap()))
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         failure(e.javaClass.simpleName)
                     }
-                    webSocket.send(buildJsonObject { put("id", id); put("result", result) }.toString())
+                    webSocket.send(buildJsonObject { put("id", id); put("result", result); put("phone_ms", SystemClock.elapsedRealtime() - received) }.toString())
                 }
             }
 
@@ -91,6 +93,36 @@ class Bridge(private val context: Context) {
     }
 
     /** Another device connected with this key. Not retried, so the two do not keep pushing each other off. */
+    private suspend fun perform(command: String, params: JsonObject): JsonObject {
+        // The bridge has nowhere to upload to; left on, phone.screen takes a screenshot only to throw it away.
+        val args = if (command == "phone.screen") JsonObject(params + ("upload" to JsonPrimitive(false))) else params
+        val result = dispatcher.handle(command, args)
+        val wantsImage = command in ACTIONS_WITH_IMAGE && (params["include_image"] as? JsonPrimitive)?.booleanOrNull == true
+        if (!wantsImage || (result["ok"] as? JsonPrimitive)?.booleanOrNull != true) return result
+        // A normal capture command, so Stop and the blocked apps are checked again.
+        val shot = dispatcher.handle("camera.capture", JsonObject(emptyMap()))
+        val image = shot["payload"] as? JsonObject
+        val extra = if (image == null) {
+            mapOf("image_unavailable" to (shot["error"] ?: JsonPrimitive("failed")))
+        } else {
+            mapOf("data_base64" to image.getValue("data_base64"), "image_width" to image.getValue("width"), "image_height" to image.getValue("height"))
+        }
+        val payload = (result["payload"] as? JsonObject).orEmpty() + extra
+        return JsonObject(result + ("payload" to JsonObject(payload)))
+    }
+
+    /** The shared tool list, plus the parameters only the bridge offers. */
+    private fun bridgeTools() = JsonObject(GadgetTools.commands.mapValues { (name, definition) ->
+        if (name !in ACTIONS_WITH_IMAGE) return@mapValues definition
+        fun param(type: String, description: String) = buildJsonObject { put("type", type); put("description", description) }
+        val tool = definition.jsonObject
+        val extra = buildMap {
+            put("include_image", param("boolean", "Also return a screenshot taken after the screen settles. Use for icon-only screens and games instead of a separate camera_capture."))
+            if (name == "phone.swipe") put("wait_s", param("number", "Fixed delay in seconds (0.1-5) instead of waiting for the screen to settle."))
+        }
+        JsonObject(tool + ("optional" to JsonObject(tool.getValue("optional").jsonObject + extra)))
+    })
+
     @Synchronized
     private fun replaced(from: WebSocket) {
         if (from !== socket || !scope.isActive) return
@@ -141,6 +173,7 @@ class Bridge(private val context: Context) {
 
     private companion object {
         const val CHANNEL = "bridge"
+        val ACTIONS_WITH_IMAGE = setOf("phone.tap", "phone.swipe")
         const val NOTIFICATION_ID = 4711
     }
 }

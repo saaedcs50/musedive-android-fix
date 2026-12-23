@@ -19,6 +19,8 @@ import gg.neighbor.musedive.talk.TalkTrigger
  */
 class PilotAccessibilityService : AccessibilityService() {
     val cursor = MuseCursor(this)
+    var bridge: gg.neighbor.musedive.bridge.Bridge? = null
+        private set
     private var companionFace: MuseCompanion? = null
     @Volatile var lastEventMs: Long = 0
         private set
@@ -28,6 +30,8 @@ class PilotAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         PaymentStop.dismiss(this)
         current = this
+        bridge?.stop()
+        bridge = gg.neighbor.musedive.bridge.Bridge(this).also { it.start() }
         companionFace?.stop()
         companionFace = MuseCompanion(this).also { it.start() }
         lastEventMs = SystemClock.uptimeMillis()
@@ -65,6 +69,8 @@ class PilotAccessibilityService : AccessibilityService() {
     }
 
     private fun clear() {
+        bridge?.stop()
+        bridge = null
         companionFace?.stop()
         companionFace = null
         cursor.clear()

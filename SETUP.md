@@ -99,7 +99,7 @@ Allow restricted settings** before the accessibility service can be enabled.
 3. **Before any control test**, open the blocked-apps list and exclude your
    sensitive apps: personal WhatsApp, banking apps, wallets.
 4. Set MuseDive's battery usage to **Unrestricted**.
-5. Skip the pairing step entirely. Open the **MuseDive Bridge** app entry,
+5. Skip the pairing step entirely. Tap the **Bridge** button inside the app,
    enter your Worker URL and `PHONE_KEY`, tap **Save and connect**, then
    **Refresh status** until it shows `connected`.
 

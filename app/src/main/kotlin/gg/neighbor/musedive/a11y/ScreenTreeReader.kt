@@ -37,7 +37,7 @@ class ScreenTreeReader(private val service: AccessibilityService, private val di
             }
             val bounds = Rect().also(window::getBoundsInScreen)
             val root = window.root ?: continue
-            val app = root.packageName?.toString()?.also(packages::add)
+            val app = policyPackage(window, root.packageName?.toString(), display)?.also(packages::add)
             val budget = intArrayOf(MAX_NODES)
             collect(root, Scope(bounds, covering.toList(), app), raw, budget)
             covering += bounds

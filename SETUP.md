@@ -12,7 +12,7 @@ Muse  ←  Cloudflare Worker  ←  internet  ←  MuseDive on your phone
 The phone opens an outbound WebSocket to the Worker, so no port forwarding,
 static IP or second device is needed. Muse's screen/control commands are
 relayed through the Worker and executed by MuseDive's existing accessibility
-service. Verified end to end: 12 tools (read screen, screenshot, tap, type,
+service. 12 tools (read screen, screenshot, tap, type,
 swipe, keys, open apps, device health).
 
 > Why not Bluetooth? Gadget pairing needs the phone to advertise
@@ -40,23 +40,20 @@ a key can control the phone. Never publish them, never reuse one for both.
 
 ## Step 2 — Deploy the Worker
 
-The Worker code is in [`bridge-worker/`](bridge-worker/) (`src/index.js` +
-`wrangler.jsonc`, with a Durable Object named `Phone`).
+The Worker code is in [`bridge-worker/`](bridge-worker/), with a Durable Object named `Phone`. Creating a Durable
+Object class needs `wrangler deploy`; pasting the code into the dashboard editor does not work.
 
-**Option A — Cloudflare dashboard (no tools to install):**
+**Option A — GitHub Actions (works from a phone browser):**
 
-1. Sign in at dash.cloudflare.com → **Workers & Pages** → **Create** →
-   **Worker**. Name it e.g. `musedive-bridge` and deploy the starter.
-2. **Edit code**: replace the starter with the full contents of
-   `bridge-worker/src/index.js`, then **Deploy**.
-3. In the Worker's **Settings → Bindings**, add a **Durable Object**
-   binding: variable name `PHONE`, class `Phone`. (If the dashboard asks
-   for a migration when you first deploy code with the class, accept it.)
-4. In **Settings → Variables and Secrets**, add two **secrets**:
-   `MCP_KEY` and `PHONE_KEY` with the values from Step 1.
-5. Note your Worker URL, e.g. `https://musedive-bridge.<your-subdomain>.workers.dev`.
+1. Fork this repo, open **Actions** in your fork and enable workflows.
+2. In the Cloudflare dashboard open **Workers & Pages** once and choose your `workers.dev` subdomain.
+3. Copy your **Account ID**, and create an API token from the **Edit Cloudflare Workers** template.
+4. In the fork, **Settings → Secrets and variables → Actions**, add `CLOUDFLARE_API_TOKEN`,
+   `CLOUDFLARE_ACCOUNT_ID`, `MCP_KEY` and `PHONE_KEY`.
+5. Run the **deploy-worker** workflow. Your Worker URL is
+   `https://musedive-bridge.<your-subdomain>.workers.dev`.
 
-**Option B — Wrangler CLI:**
+**Option B — Wrangler CLI (on a computer):**
 
 ```sh
 cd bridge-worker
@@ -65,23 +62,19 @@ npx wrangler secret put MCP_KEY     # paste the MCP key
 npx wrangler secret put PHONE_KEY   # paste the phone key
 ```
 
-`wrangler.jsonc` already declares the Durable Object binding and migration.
+From a computer you can check the Worker; before the phone connects it returns
+`{"phone":false,"tools":0,"last":null}`:
 
-**Option C — GitHub Actions:** fork this repo, add repository secrets
-`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `MCP_KEY`, `PHONE_KEY`,
-then run the **deploy-worker** workflow manually.
-
-Check it: open `https://<your-worker>/status` with header
-`Authorization: Bearer <MCP_KEY>` — before the phone connects it returns
-`{"phone":false,"tools":0,"last":null}`.
+```sh
+curl -H "Authorization: Bearer <MCP_KEY>" https://<your-worker>/status
+```
 
 ## Step 3 — Build and install the app
 
-**Option A — GitHub Actions:** fork this repo → **Actions** → **build-apk**
-→ **Run workflow** → download the `musedive-apk` artifact.
+**Option A — GitHub Actions:** in your fork, **Actions** → **build-apk** → **Run workflow** → download the
+`musedive-apk` artifact.
 
-**Option B — locally:** JDK 17+, Android SDK platform android-36,
-NDK 27.2.12479018, then:
+**Option B — locally:** JDK 17+, Android SDK platform android-36, NDK 27.2.12479018, then:
 
 ```sh
 ./gradlew assembleDebug
@@ -92,14 +85,22 @@ Install the APK on your phone (allow "Install unknown apps" when asked).
 On Android 13+, sideloaded apps need **Settings → Apps → MuseDive → ⋮ →
 Allow restricted settings** before the accessibility service can be enabled.
 
+### Updating without losing settings
+
+Android installs an update only if it is signed with the same key as the installed app. These are debug builds, and
+this repo sets no signing key, so two GitHub builds (or two computers) usually sign differently. Keep the
+`debug.keystore` of the build you installed and sign later APKs with it. **Do not uninstall to force an update:**
+that erases the Worker URL, phone key and blocked apps.
+
 ## Step 4 — Set up the app (skip pairing)
 
 1. Open MuseDive, read the disclosure, tap **Agree**.
 2. Enable the **MuseDive accessibility service** in Settings.
-3. **Before any control test**, open the blocked-apps list and exclude your
+3. Set MuseDive's battery usage to **Unrestricted**.
+4. **Skip** the pairing step, continue to the last setup page and tap **Home**.
+5. **Before any control test**, open **Details** → blocked apps and tick your
    sensitive apps: personal WhatsApp, banking apps, wallets.
-4. Set MuseDive's battery usage to **Unrestricted**.
-5. Skip the pairing step entirely. Tap the **Bridge** button inside the app,
+6. Tap the **Bridge** button inside the app,
    enter your Worker URL and `PHONE_KEY`, tap **Save and connect**, then
    **Refresh status** until it shows `connected`.
 
@@ -110,7 +111,7 @@ Add a custom connector in Muse pointing at your Worker:
 - URL: `https://<your-worker>/mcp`
 - Authentication: bearer token = your `MCP_KEY`
 
-Then verify: `/status` should now return `{"phone":true,"tools":12,...}`,
+Then verify: the Bridge screen shows `connected`, Muse lists 12 tools,
 and asking Muse to read your screen should return the text on it.
 
 ## Step 6 — Talk to Muse from any screen (no button needed)
@@ -132,13 +133,17 @@ message and text — all landing in your real Muse conversation.
   instantly. Blocked apps are never opened.
 - Screen content and screenshots go to your Muse on Meta's servers when a
   command requests them. There is no live stream: the screen is read only
-  when a command runs (~2.6 KB for a text read; idle traffic is near zero).
+  when a command runs. `phone_screen` includes a screenshot unless the call
+  sets `include_image=false`.
+- While any app is blocked, the bridge also refuses to read or touch the
+  notification shade and popups. Widgets and the recent-apps screen can
+  still show a blocked app's content.
 - If a key leaks, rotate **both** Worker secrets and reconnect.
 - This is a community fork, not an official Meta product. Updates are yours
   to apply.
 
 ## What is missing vs stock MuseDive
 
-Cosmetic only: the avatar presence overlay, the phone appearing as a
-registered gadget in Muse's device list, and the `device.guide` tool.
-Control and conversation are both fully covered by the combo above.
+Cosmetic only: the avatar presence overlay, and the phone appearing as a
+registered gadget in Muse's device list.
+Phone control and conversation are both fully covered by the combo above.

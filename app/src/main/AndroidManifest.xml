@@ -125,15 +125,12 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <!-- Not a launcher entry: a second icon confuses launchers (both home
+             shortcuts resolve to MainActivity). Opened from inside the app. -->
         <activity
             android:name=".bridge.BridgeActivity"
             android:label="MuseDive Bridge"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false" />
         <receiver
             android:name=".bridge.BridgeReceiver"
             android:exported="false" />

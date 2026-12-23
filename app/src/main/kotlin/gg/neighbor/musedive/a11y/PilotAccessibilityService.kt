@@ -21,6 +21,7 @@ class PilotAccessibilityService : AccessibilityService() {
     val cursor = MuseCursor(this)
     var bridge: gg.neighbor.musedive.bridge.Bridge? = null
         private set
+    private var floating: gg.neighbor.musedive.bridge.SideButton? = null
     private var companionFace: MuseCompanion? = null
     @Volatile var lastEventMs: Long = 0
         private set
@@ -32,6 +33,8 @@ class PilotAccessibilityService : AccessibilityService() {
         current = this
         bridge?.stop()
         bridge = gg.neighbor.musedive.bridge.Bridge(this).also { it.start() }
+        floating?.stop()
+        floating = gg.neighbor.musedive.bridge.SideButton(this).also { it.start() }
         companionFace?.stop()
         companionFace = MuseCompanion(this).also { it.start() }
         lastEventMs = SystemClock.uptimeMillis()
@@ -71,6 +74,8 @@ class PilotAccessibilityService : AccessibilityService() {
     private fun clear() {
         bridge?.stop()
         bridge = null
+        floating?.stop()
+        floating = null
         companionFace?.stop()
         companionFace = null
         cursor.clear()

@@ -1,5 +1,9 @@
 # MuseDive for Android
 
+> **Single-phone setup (this fork):** no Mac, no second phone, no Bluetooth
+> pairing. The app connects to Muse as a custom MCP connector through your
+> own Cloudflare Worker. Full step-by-step: **[SETUP.md](SETUP.md)**.
+
 [日本語](README.ja.md)
 
 Talk to Muse and let it use your Android phone. MuseDive registers the phone with your own Muse as a gadget

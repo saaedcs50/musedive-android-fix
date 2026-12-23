@@ -37,31 +37,12 @@ class BridgeActivity : Activity() {
                 state.text = label
             }
         }
-        fun slider(label: String, key: String, min: Int, max: Int, def: Int): LinearLayout {
-            val title = TextView(this).apply { text = "$label: " + prefs.getInt(key, def) }
-            val bar = SeekBar(this).apply {
-                this.max = max - min; progress = prefs.getInt(key, def) - min
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(sb: SeekBar?, v: Int, fromUser: Boolean) {
-                        title.text = "$label: " + (v + min)
-                        prefs.edit().putInt(key, v + min).apply()
-                    }
-                    override fun onStartTrackingTouch(sb: SeekBar?) {}
-                    override fun onStopTrackingTouch(sb: SeekBar?) {
-                        PilotAccessibilityService.current?.let { it.bridge?.start() }
-                    }
-                })
-            }
-            return LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(title); addView(bar) }
-        }
-        val sizeSlider = slider("حجم الزرار", "fab_size", 40, 84, 54)
-        val opacitySlider = slider("شفافية الزرار", "fab_opacity", 35, 100, 96)
         val halt = control("إيقاف", BridgeReceiver.STOP)
         val resume = control("استئناف", BridgeReceiver.RESUME)
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 160, 48, 48)
-            listOf(url, key, save, refresh, sizeSlider, opacitySlider, halt, resume, state).forEach { addView(it) }
+            listOf(url, key, save, refresh, halt, resume, state).forEach { addView(it) }
         })
         show()
     }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.text.InputType
 import android.widget.*
+import androidx.core.content.ContextCompat
 import gg.neighbor.musedive.a11y.PilotAccessibilityService
 
 class BridgeActivity : Activity() {
@@ -41,11 +42,33 @@ class BridgeActivity : Activity() {
             }
         }
         val halt = control("إيقاف", BridgeReceiver.STOP)
+        // Wake phrase: owner types the exact words to listen for.
+        val wakePhrase = EditText(this).apply {
+            hint = "كلمة النداء (مثال: يا لانا)"
+            setText(prefs.getString("wake_phrase", "يا لانا"))
+        }
+        val wakeOn = Button(this).apply {
+            text = "تشغيل السمع لكلمة النداء"
+            setOnClickListener {
+                prefs.edit().putString("wake_phrase", wakePhrase.text.toString().trim()).putBoolean("wake_enabled", true).commit()
+                ContextCompat.startForegroundService(
+                    this@BridgeActivity, Intent(this@BridgeActivity, WakeWordService::class.java))
+                state.text = "بيسمع دلوقتي: «" + wakePhrase.text.toString().trim() + "»"
+            }
+        }
+        val wakeOff = Button(this).apply {
+            text = "إيقاف السمع"
+            setOnClickListener {
+                prefs.edit().putBoolean("wake_enabled", false).commit()
+                stopService(Intent(this@BridgeActivity, WakeWordService::class.java))
+                state.text = "السمع وقف."
+            }
+        }
         val resume = control("استئناف", BridgeReceiver.RESUME)
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 160, 48, 48)
-            listOf(url, key, save, refresh, halt, resume, state).forEach { addView(it) }
+            listOf(url, key, save, refresh, halt, resume, wakePhrase, wakeOn, wakeOff, state).forEach { addView(it) }
         })
         show()
     }

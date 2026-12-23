@@ -1,0 +1,11 @@
+<resources>
+    <string name="home_phase_ready">Ready to talk</string>
+    <string name="home_phase_setup">Set up MuseDive</string>
+    <string name="home_phase_off">Link is off</string>
+    <string name="home_phase_paused">Access paused</string>
+    <string name="home_phase_working">Muse is working</string>
+    <string name="home_send">Send</string>
+    <string name="home_start">Prepare and wait</string>
+    <string name="avatar_show">Show the avatar</string>
+    <string name="avatar_hide">Put the avatar away</string>
+</resources>

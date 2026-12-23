@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Events identify payment windows and time the settle wait; their text is not read (DESIGN.md 7.1).
+     No flagRequestAccessibilityButton: on Nubia/RedMagic, Settings replaces the Use switch with
+     only Options when a service requests the button, so MuseDive could never be turned on there.
+     Talk triggers remain the avatar, Quick Settings tile, notification and digital assistant. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged|typeViewScrolled|typeViewFocused"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagInputMethodEditor"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:description="@string/a11y_description"
+    android:isAccessibilityTool="false"
+    android:notificationTimeout="100"
+    android:settingsActivity="gg.neighbor.musedive.ui.MainActivity"
+    android:summary="@string/a11y_summary" />

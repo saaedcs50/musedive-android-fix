@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: a screen for the emulator tests to read, tap and type into. Not exported. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/link_test_network">
+        <activity
+            android:name=".debug.TestTargetActivity"
+            android:exported="false"
+            android:label="MuseDive test target"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>

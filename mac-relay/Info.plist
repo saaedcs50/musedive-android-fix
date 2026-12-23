@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>gg.neighbor.musedive.setuprelay</string>
+<key>CFBundleName</key><string>MuseDive Relay</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Relay setup packets between Muse and MuseDive on your Android phone.</string>
+</dict></plist>

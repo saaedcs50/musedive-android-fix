@@ -107,7 +107,9 @@ Without them CI still builds, but with a throwaway debug key that will not updat
 3. Set MuseDive's battery usage to **Unrestricted**.
 4. **Skip** the pairing step, continue to the last setup page and tap **Home**.
 5. **Before any control test**, open **Details** → blocked apps and tick your
-   sensitive apps: personal WhatsApp, banking apps, wallets.
+   sensitive apps: banking apps and wallets (add personal WhatsApp only if you want
+   Muse kept out of it; the Context Collector reads its notifications either way
+   when Notification Access is granted).
 6. Tap the **Bridge** button inside the app,
    enter your Worker URL and `PHONE_KEY`, tap **Save and connect**, then
    **Refresh status** until it shows `connected`.
@@ -134,6 +136,45 @@ For that, use Android's built-in route:
 
 One swipe from any screen opens Muse with photo, files, voice call, voice
 message and text — all landing in your real Muse conversation.
+
+## Step 7 — Context Collector (maximum owner context)
+
+MuseDive can also collect the owner's own usage context so Muse always knows what is
+happening on the phone, without being asked each time. It collects, redacts, queues locally
+(7 days max), and uploads an hourly batch to the Worker; Muse pulls it with the
+`context_pull` MCP tool. Collection and summarisation only — it never sends or replies to
+anyone, and WhatsApp Web is never opened.
+
+What is collected (each source has its own switch; all default ON by the owner's order):
+
+- **Notifications** — every notification, including personal WhatsApp, with app, title, text,
+  sender/conversation when provided, and time. One-time codes, passwords and full
+  card/account numbers are replaced with `[redacted]` **before** storage; banking/wallet
+  notifications keep only the app and title.
+- **App usage** — per-app foreground time, opens and sessions over the last 24h (UsageStats).
+- **Foreground app/screen** — app + window title on meaningful changes via the accessibility
+  service, throttled. Never node text, never password fields; blocked apps (banking,
+  Vodafone Cash) contribute their package name only.
+- **Device state** — battery/charging, network kind, now-playing media, and last known
+  location as a place label (no continuous GPS).
+
+Phone setup, in order:
+
+1. Install the update **over** the existing app (same signing key; never uninstall).
+2. Open MuseDive → **Bridge** → **مراقبة السياق (Context Collector)**.
+3. Tap **صلاحية الإشعارات** and enable MuseDive under Notification Access.
+4. Tap **صلاحية استخدام التطبيقات** and enable MuseDive under Usage Access.
+5. Optionally grant **الموقع** (last known place only) and confirm the accessibility
+   service is on.
+6. The screen shows pending/uploaded counters, missing permissions, per-source switches,
+   stop-all, clear-data, and upload-now. The global **Stop** switch also stops collection.
+
+Worker side: the phone POSTs batches to `/context-push` (authenticated with `PHONE_KEY`);
+events are stored in the `Phone` Durable Object's SQLite table, deduplicated by event id,
+kept at most 7 days. Muse calls `context_pull` (authenticated with `MCP_KEY` through the
+normal `/mcp` route) with `since=<last watermark>`; pulled events are marked and never
+served again. **Redeploy the Worker** (Step 2) after updating this code — until then uploads
+fail with HTTP 404 and events stay queued on the phone.
 
 ## Safety
 

@@ -20,6 +20,8 @@ class MuseDiveApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Notifications.createChannels(this)
+        // Arm the hourly Context Collector tick (snapshots + batch upload).
+        gg.neighbor.musedive.context.ContextCollector.schedule(this)
     }
 }
 

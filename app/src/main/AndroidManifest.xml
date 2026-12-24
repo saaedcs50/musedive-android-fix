@@ -13,6 +13,13 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Context Collector: owner-ordered usage context. Usage access and notification access
+         are special grants the owner turns on in Settings; location is last-known only. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -138,6 +145,28 @@
         <receiver
             android:name=".bridge.BridgeReceiver"
             android:exported="false" />
+        <!-- Context Collector: every notification, redacted before storage. The owner grants
+             Notification Access in Settings; nothing collects before that. -->
+        <service
+            android:name=".context.ContextNotificationListener"
+            android:exported="true"
+            android:label="MuseDive Context"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <activity
+            android:name=".context.ContextActivity"
+            android:label="مراقبة السياق"
+            android:exported="false" />
+        <receiver
+            android:name=".context.ContextTickReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

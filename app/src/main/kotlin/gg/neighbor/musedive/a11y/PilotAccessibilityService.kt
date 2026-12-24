@@ -48,12 +48,44 @@ class PilotAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         lastEventMs = SystemClock.uptimeMillis()
+        if (current === this && event != null) recordForeground(event)
         if (current !== this || event == null || !PaymentStop.matches(event.eventType, event.packageName)) return
         // Preserve shouldRun so the owner can restart the link by re-enabling accessibility.
         disableSelf()
         clear()
         stopService(Intent(this, MuseLinkService::class.java))
         runCatching { PaymentStop.remind(this) }
+    }
+
+    private var lastForegroundPkg: String? = null
+    private var lastForegroundTitle: String? = null
+    private var lastForegroundTs: Long = 0
+
+    /**
+     * Context Collector: foreground app + window title on meaningful changes, throttled.
+     * Only the event's window title is taken — never node text, never password fields — and
+     * blocked apps (banking, Vodafone Cash) contribute their package name only, no title.
+     */
+    private fun recordForeground(event: AccessibilityEvent) {
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == packageName || pkg == "com.android.systemui") return
+        val blocked = museDive.prefs.policy.value.blockedPackages
+        val title = if (pkg in blocked) null
+        else event.text?.joinToString(" ") { it.toString() }?.trim()?.takeIf { it.isNotEmpty() }
+            ?.take(200)
+        val now = System.currentTimeMillis()
+        if (!gg.neighbor.musedive.context.ContextLogic.shouldRecordForeground(
+                lastForegroundPkg, lastForegroundTitle, lastForegroundTs, pkg, title, now,
+            )
+        ) return
+        lastForegroundPkg = pkg
+        lastForegroundTitle = title
+        lastForegroundTs = now
+        gg.neighbor.musedive.context.ContextCollector.record(
+            this, gg.neighbor.musedive.context.ContextPrefs.FOREGROUND, "foreground",
+            pkg = pkg, title = title, ts = now,
+        )
     }
 
     override fun onInterrupt() = cursor.clear()

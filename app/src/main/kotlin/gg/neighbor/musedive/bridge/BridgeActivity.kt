@@ -80,10 +80,16 @@ class BridgeActivity : Activity() {
             }
         }
         val resume = control("استئناف", BridgeReceiver.RESUME)
+        val contextButton = Button(this).apply {
+            text = "مراقبة السياق (Context Collector)"
+            setOnClickListener {
+                startActivity(Intent(this@BridgeActivity, gg.neighbor.musedive.context.ContextActivity::class.java))
+            }
+        }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 160, 48, 48)
-            listOf(url, key, save, refresh, halt, resume, wakeOn, wakeOff, state).forEach { addView(it) }
+            listOf(url, key, save, refresh, halt, resume, wakeOn, wakeOff, contextButton, state).forEach { addView(it) }
         })
         show()
     }

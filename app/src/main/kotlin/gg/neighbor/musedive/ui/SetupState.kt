@@ -26,9 +26,11 @@ data class SetupState(
     val notifications: Boolean,
     val battery: Boolean,
     val paired: Boolean,
+    val bridgeConfigured: Boolean = false,
 ) {
     /** Enough for Muse to use the phone; the rest only makes it nicer. */
-    val essentials: Boolean get() = agreed && accessibility && paired
+    /** Pairing is optional: a configured Cloudflare bridge is a complete setup on its own. */
+    val essentials: Boolean get() = agreed && accessibility && (paired || bridgeConfigured)
 
     companion object {
         fun read(context: Context): SetupState {
@@ -42,6 +44,10 @@ data class SetupState(
                         granted(context, Manifest.permission.POST_NOTIFICATIONS)),
                 battery = power.isIgnoringBatteryOptimizations(context.packageName),
                 paired = context.museDive.pairing.paired.value,
+                bridgeConfigured = context.getSharedPreferences("bridge", Context.MODE_PRIVATE).let {
+                    it.getString("url", "").orEmpty().startsWith("https://") &&
+                        (it.contains("key_enc") || it.getString("key", "").orEmpty().isNotEmpty())
+                },
             )
         }
 

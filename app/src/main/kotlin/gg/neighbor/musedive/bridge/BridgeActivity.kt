@@ -17,7 +17,7 @@ class BridgeActivity : Activity() {
         val key = EditText(this).apply {
             hint = "PHONE_KEY"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(prefs.getString("key", ""))
+            setText(SecureKeyStore.read(this@BridgeActivity))
         }
         val state = TextView(this)
         fun show(stopped: Boolean = prefs.getBoolean("stopped", false)) {
@@ -27,12 +27,32 @@ class BridgeActivity : Activity() {
         val save = Button(this).apply {
             text = "Save and connect"
             setOnClickListener {
-                prefs.edit().putString("url", url.text.toString()).putString("key", key.text.toString()).commit()
+                prefs.edit().putString("url", url.text.toString()).commit()
+                SecureKeyStore.write(this@BridgeActivity, key.text.toString())
                 val service = PilotAccessibilityService.current
                 if (service == null) state.text = "Saved. Turn on MuseDive accessibility." else service.bridge?.start()
             }
         }
-        val refresh = Button(this).apply { text = "Refresh status"; setOnClickListener { show() } }
+        val refresh = Button(this).apply {
+            text = "Refresh status"
+            setOnClickListener {
+                show()
+                // Ask the Worker itself (PHONE_KEY route), not only local state.
+                val base = url.text.toString().trim().trimEnd('/')
+                val k = SecureKeyStore.read(this@BridgeActivity)
+                if (base.startsWith("https://") && k.isNotEmpty()) {
+                    Thread {
+                        val text = runCatching {
+                            val conn = java.net.URL("$base/phone-status").openConnection() as java.net.HttpURLConnection
+                            conn.setRequestProperty("Authorization", "Bearer $k")
+                            conn.connectTimeout = 5000; conn.readTimeout = 5000
+                            "Worker: " + conn.inputStream.bufferedReader().readText()
+                        }.getOrElse { "Worker check failed: ${it.javaClass.simpleName}" }
+                        runOnUiThread { state.text = state.text.toString() + "\n" + text }
+                    }.start()
+                }
+            }
+        }
         // Same switch as the notification, for when notifications are off or dismissed.
         fun control(label: String, action: String) = Button(this).apply {
             text = label

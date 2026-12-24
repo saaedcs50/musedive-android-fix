@@ -10,7 +10,7 @@ Talk to Muse and let it use your Android phone. MuseDive registers the phone wit
 ("MuseDive Android") and carries out Muse's `phone.*` commands through an Android accessibility service: it reads
 the on-screen text, taps, swipes, types (Japanese and emoji included) and opens apps.
 
-**[Get MuseDive for Android on GitHub Releases](https://github.com/notef-neighbor/musedive-android/releases)** · [Design](docs/DESIGN.md) · [Tools](docs/API-REFERENCE.md)
+**[Get MuseDive for Android on GitHub Releases](https://github.com/saaedcs50/musedive-android-fix/releases)** · [Design](docs/DESIGN.md) · [Tools](docs/API-REFERENCE.md)
 
 This independent community project requires your own Muse. No ESP32 board is needed. Our tested same-phone setup uses a Mac and USB once. See below for a community report about pairing without a Mac. See [Pair with Muse](#pair-with-muse). The app is under development. Check the active screen before asking Muse to perform sensitive actions.
 

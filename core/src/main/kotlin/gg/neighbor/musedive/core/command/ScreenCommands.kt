@@ -28,7 +28,7 @@ internal class ScreenCommands(
             "texts" to ScreenItems.toJson(snap.items),
         )
         if (snap.keyboardVisible) payload["keyboard_visible"] = JsonPrimitive(true)
-        val inline = p.flag("include_image") != false
+        val inline = p.flag("include_image") == true
         val toVm = p.flag("upload") != false
         if (inline || toVm) {
             when (val shot = shot(SCREEN_SIDE, SCREEN_QUALITY)) {

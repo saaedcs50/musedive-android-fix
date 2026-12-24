@@ -5,7 +5,7 @@ const json = (body, status = 200) => Response.json(body, { status });
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
-    const key = { "/mcp": env.MCP_KEY, "/status": env.MCP_KEY, "/phone": env.PHONE_KEY }[path];
+    const key = { "/mcp": env.MCP_KEY, "/status": env.MCP_KEY, "/phone": env.PHONE_KEY, "/phone-status": env.PHONE_KEY }[path];
     if (key === undefined) return new Response("not found", { status: 404 });
     if (!key || req.headers.get("Authorization") !== `Bearer ${key}`) return new Response("unauthorized", { status: 401 });
     return env.PHONE.get(env.PHONE.idFromName("main")).fetch(req);
@@ -26,7 +26,7 @@ export class Phone extends DurableObject {
       this.ctx.acceptWebSocket(server);
       return new Response(null, { status: 101, webSocket: client });
     }
-    if (path === "/status") {
+    if (path === "/status" || path === "/phone-status") {
       return json({ phone: !!this.socket(), tools: Object.keys((await this.ctx.storage.get("tools")) || {}).length, last: this.last });
     }
     if (req.method !== "POST") return new Response(null, { status: 405 });

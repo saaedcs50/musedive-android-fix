@@ -36,14 +36,8 @@ class WakeWordService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val prefs = getSharedPreferences("bridge", MODE_PRIVATE)
-        if (intent?.action == ACTION_STOP) {
-            prefs.edit().putBoolean("wake_enabled", false).apply()
-            stopSelf(); return START_NOT_STICKY
-        }
-        if (!prefs.getBoolean("wake_enabled", false) || prefs.getBoolean("stopped", false)) {
-            stopSelf(); return START_NOT_STICKY
-        }
+        // startForeground first, always: a foreground service that stops
+        // without calling it crashes the whole app (and the bridge with it).
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Wake phrase", NotificationManager.IMPORTANCE_LOW))
@@ -59,8 +53,19 @@ class WakeWordService : Service() {
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else startForeground(NOTIF_ID, notification)
+        val prefs = getSharedPreferences("bridge", MODE_PRIVATE)
+        if (intent?.action == ACTION_STOP) {
+            prefs.edit().putBoolean("wake_enabled", false).apply()
+            running = false
+            stopSelf(); return START_NOT_STICKY
+        }
+        if (!prefs.getBoolean("wake_enabled", false) || prefs.getBoolean("stopped", false)) {
+            stopSelf(); return START_NOT_STICKY
+        }
         if (!running) { running = true; worker = thread(name = "wake-kws") { listenLoop() } }
-        return START_STICKY
+        // Not sticky: a restart from the background gets no microphone on
+        // Android 11+ and would show "listening" while hearing silence.
+        return START_NOT_STICKY
     }
 
     private fun listenLoop() {
@@ -90,10 +95,13 @@ class WakeWordService : Service() {
                 .putString("wake_status", "kws init failed: ${e.message}").apply()
             stopSelf(); return
         }
-        val stream = spotter.createStream()
+        var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
+        var record: AudioRecord? = null
+        try {
+        stream = spotter.createStream()
         val minBuf = AudioRecord.getMinBufferSize(
             16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val record = AudioRecord(
+        record = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
             maxOf(minBuf, 16000))
@@ -101,14 +109,13 @@ class WakeWordService : Service() {
         record.startRecording()
         val buffer = ShortArray(1600) // 0.1 s chunks
         val audio = getSystemService(AudioManager::class.java)
-        try {
             while (running) {
                 // Stay out of the way during calls.
                 if (audio.mode != AudioManager.MODE_NORMAL) { Thread.sleep(1000); continue }
-                val n = record.read(buffer, 0, buffer.size)
+                val n = record!!.read(buffer, 0, buffer.size)
                 if (n <= 0) continue
                 val samples = FloatArray(n) { buffer[it] / 32768f }
-                stream.acceptWaveform(samples, 16000)
+                stream!!.acceptWaveform(samples, 16000)
                 while (spotter.isReady(stream)) {
                     spotter.decode(stream)
                     val result = spotter.getResult(stream)
@@ -118,9 +125,14 @@ class WakeWordService : Service() {
                     }
                 }
             }
+        } catch (e: Exception) {
+            getSharedPreferences("bridge", MODE_PRIVATE).edit()
+                .putString("wake_status", "kws failed: ${e.message}").apply()
         } finally {
-            record.stop(); record.release()
-            stream.release(); spotter.release()
+            running = false
+            runCatching { record?.stop() }
+            record?.release()
+            stream?.release(); spotter.release()
         }
     }
 

@@ -58,7 +58,7 @@ class LinkLargeMessagesTest {
         val bytes = jpeg(150_000)
         val (muse, _, _) = linkedPhone(bytes)
         val vm = muse.awaitRegistered(1)
-        val payload = vm.invoke("phone.screen")!!.obj("payload")!!
+        val payload = vm.invoke("phone.screen", params("include_image" to true))!!.obj("payload")!!
         assertContentEquals(bytes, Base64.getDecoder().decode(payload.string("data_base64")))
         assertEquals(GadgetTools.SCREEN_UPLOAD_PATH, payload.string("vm_image_path"))
         val upload = vm.uploads.single()
@@ -78,7 +78,7 @@ class LinkLargeMessagesTest {
     @Test
     fun aScreenTooBigToSendInlineComesWithoutItsImage() = runTest {
         val (muse, _, _) = linkedPhone(jpeg(300_000))
-        val payload = muse.awaitRegistered(1).invoke("phone.screen", params("upload" to false))!!.obj("payload")!!
+        val payload = muse.awaitRegistered(1).invoke("phone.screen", params("upload" to false, "include_image" to true))!!.obj("payload")!!
         assertNull(payload["data_base64"])
         assertEquals("exceeded_256kb_budget", payload.string("image_omitted"))
         assertTrue("Photos" in payload["texts"].toString())
@@ -95,7 +95,7 @@ class LinkLargeMessagesTest {
         backgroundScope.launch { session.run() }
         vm.registered.await()
         val start = testScheduler.currentTime
-        val payload = vm.invoke("phone.screen")!!.obj("payload")!!
+        val payload = vm.invoke("phone.screen", params("include_image" to true))!!.obj("payload")!!
         assertEquals(8_000L, testScheduler.currentTime - start, "the upload wait")
         assertNull(payload["vm_image_path"])
         assertEquals("jpeg-base64", payload.string("format"))

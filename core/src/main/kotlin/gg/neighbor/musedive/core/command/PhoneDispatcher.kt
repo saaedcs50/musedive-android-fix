@@ -41,12 +41,49 @@ class PhoneDispatcher(
     val trace: CommandTrace = CommandTrace(),
 ) {
     private val gate = CommandGate()
-    private val results = ActionResults(phone, clock, owner)
-    private val actions = ActionCommands(phone, clock, results, owner)
-    private val typing = TypeCommand(phone, clock, results, actions)
-    private val screens = ScreenCommands(phone, results, owner, museConnected, upload)
+    private val lock = Any()
+    @Volatile private var generation = 0L
+    @Volatile private var activeGeneration = -1L
+    @Volatile private var activeCommand: String? = null
+    private val guarded = GuardedPhone(phone)
+    private val results = ActionResults(guarded, clock, owner)
+    private val actions = ActionCommands(guarded, clock, results, owner)
+    private val typing = TypeCommand(guarded, clock, results, actions)
+    private val screens = ScreenCommands(guarded, results, owner, museConnected, upload)
     @Volatile private var running: Deferred<JsonObject>? = null
     @Volatile private var stopping = false
+
+    /** Re-checked immediately before every real input action, not only at command start. */
+    private inner class GuardedPhone(private val delegate: PhoneActions) : PhoneActions by delegate {
+        private fun allowed(leaving: Boolean = false): Boolean {
+            if (activeGeneration != generation) return false
+            val policy = owner()
+            if (policy.paused) return false
+            val leaves = leaving || activeCommand in setOf("phone.home", "phone.back", "phone.open")
+            return leaves || !policy.blocksAny(delegate.visiblePackages())
+        }
+        override suspend fun tap(x: Double, y: Double, kind: TapKind, target: ScreenItem?) =
+            if (allowed()) delegate.tap(x, y, kind, target) else null
+        override suspend fun swipe(fromX: Double, fromY: Double, toX: Double, toY: Double, durationMs: Long) =
+            allowed() && delegate.swipe(fromX, fromY, toX, toY, durationMs)
+        override suspend fun global(action: GlobalAction) =
+            allowed(action == GlobalAction.BACK || action == GlobalAction.HOME) && delegate.global(action)
+        override suspend fun scroll(forward: Boolean) = allowed() && delegate.scroll(forward)
+        override suspend fun launch(app: LauncherApp): Boolean {
+            if (activeGeneration != generation || owner().paused) return false
+            if (app.packageName in owner().blockedPackages) return false
+            return delegate.launch(app)
+        }
+        override suspend fun setText(field: TextField, value: String, caret: Int) =
+            allowed() && delegate.setText(field, value, caret)
+        override suspend fun paste(field: TextField, text: String, replaceAll: Boolean) =
+            allowed() && delegate.paste(field, text, replaceAll)
+        override suspend fun imeCommit(field: TextField, text: String, replaceAll: Boolean) =
+            allowed() && delegate.imeCommit(field, text, replaceAll)
+        override suspend fun enter(field: TextField) = if (allowed()) delegate.enter(field) else null
+        override suspend fun key(action: KeyAction, field: TextField?) =
+            if (allowed()) delegate.key(action, field) else null
+    }
 
     suspend fun handle(command: String, params: JsonObject): JsonObject {
         if (command == "device.health") return screens.health()
@@ -57,8 +94,9 @@ class PhoneDispatcher(
         if (!gate.enter(ticket)) {
             return done(command, arrived, fail("another phone action is still running (queue timeout)"))
         }
+        val gen = synchronized(lock) { generation }
         val result = try {
-            notAllowed(command) ?: stoppable { perform(command, Params(params), arrived) }
+            notAllowed(command) ?: stoppable(command, gen) { perform(command, Params(params), arrived) }
         } finally {
             gate.leave()
         }
@@ -67,9 +105,13 @@ class PhoneDispatcher(
 
     /** The owner pressed Stop: the running command ends and the waiting ones are dropped. */
     fun stopAll() {
-        stopping = true
+        val job = synchronized(lock) {
+            stopping = true
+            generation++
+            running
+        }
         gate.expireAll()
-        running?.cancel()
+        job?.cancel()
     }
 
     /** Muse went away: what waits in line would run for no one. */
@@ -93,17 +135,27 @@ class PhoneDispatcher(
         return null
     }
 
-    private suspend fun stoppable(work: suspend () -> JsonObject): JsonObject = coroutineScope {
-        stopping = false
-        val job = async { work() }
-        running = job
+    private suspend fun stoppable(command: String, gen: Long, work: suspend () -> JsonObject): JsonObject = coroutineScope {
+        // Registration and the Stop check are atomic: a Stop pressed after the
+        // policy check but before registration still bumps the generation, so
+        // this command is refused instead of starting after Stop.
+        val job = synchronized(lock) {
+            if (gen != generation) return@coroutineScope fail("stopped by the owner")
+            stopping = false
+            activeGeneration = gen
+            activeCommand = command
+            async { work() }.also { running = it }
+        }
         try {
             job.await()
         } catch (e: CancellationException) {
-            if (!currentCoroutineContext().isActive || !stopping) throw e
+            if (!currentCoroutineContext().isActive || gen == generation) throw e
             fail("stopped by the owner")
         } finally {
-            running = null
+            synchronized(lock) {
+                if (running === job) running = null
+                if (activeGeneration == gen) { activeGeneration = -1L; activeCommand = null }
+            }
         }
     }
 
@@ -130,7 +182,7 @@ class PhoneDispatcher(
         }
         val limit = CommandLimits.planLimitMs(GadgetTools.timeoutSeconds("phone.run") ?: 120.0, clock.nowMs() - arrived)
         val start = clock.nowMs()
-        val executor = PlanExecutor(phone, clock, owner)
+        val executor = PlanExecutor(guarded, clock, owner)
         val report = try {
             executor.run(plan, start + limit)
         } catch (e: CancellationException) {

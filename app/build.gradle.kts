@@ -17,8 +17,25 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        // CI supplies a fixed key via environment (GitHub Secrets); local builds keep their own.
+        val ks = System.getenv("MUSEDIVE_KEYSTORE")
+        if (!ks.isNullOrBlank()) {
+            create("ci") {
+                storeFile = file(ks)
+                storePassword = System.getenv("MUSEDIVE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("MUSEDIVE_KEY_ALIAS")
+                keyPassword = System.getenv("MUSEDIVE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfigs.findByName("ci")?.let { signingConfig = it }
+        }
         release {
+            signingConfigs.findByName("ci")?.let { signingConfig = it }
             isMinifyEnabled = true
             vcsInfo.include = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

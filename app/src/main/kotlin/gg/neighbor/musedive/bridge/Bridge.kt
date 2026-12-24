@@ -18,6 +18,7 @@ import gg.neighbor.musedive.core.link.LinkResult
 import gg.neighbor.musedive.museDive
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.json.*
 import okhttp3.*
 
@@ -38,7 +39,34 @@ class Bridge(private val context: Context) {
         },
     )
     private var socket: WebSocket? = null
+    // One queue, one consumer: commands run in arrival order, never reordered by scheduling.
+    private val inbox = Channel<Pair<WebSocket, String>>(Channel.UNLIMITED)
     private var retry: Job? = null
+
+    init {
+        scope.launch {
+            for ((webSocket, text) in inbox) handleMessage(webSocket, text)
+        }
+    }
+
+    private suspend fun handleMessage(webSocket: WebSocket, text: String) {
+        val received = SystemClock.elapsedRealtime()
+        val msg = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
+        val id = msg["id"] ?: return
+        val command = (msg["command"] as? JsonPrimitive)?.content ?: return
+        val result = try {
+            if (command == "device.guide") {
+                LinkResult.ok(buildJsonObject { put("format", "markdown"); put("guide", DeviceGuide.text) })
+            } else {
+                perform(command, msg["params"]?.jsonObject ?: JsonObject(emptyMap()))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure(e.javaClass.simpleName)
+        }
+        webSocket.send(buildJsonObject { put("id", id); put("result", result); put("phone_ms", SystemClock.elapsedRealtime() - received) }.toString())
+    }
 
     @Synchronized
     fun start() {
@@ -47,7 +75,7 @@ class Bridge(private val context: Context) {
         socket = null
         if (!scope.isActive) return
         val url = prefs.getString("url", "").orEmpty().trim().trimEnd('/')
-        val key = prefs.getString("key", "").orEmpty().trim()
+        val key = SecureKeyStore.read(context).trim()
         if (!url.startsWith("https://") || key.isEmpty()) return
         notifyState()
         val request = runCatching {
@@ -61,25 +89,7 @@ class Bridge(private val context: Context) {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val received = SystemClock.elapsedRealtime()
-                scope.launch {
-                    val msg = Json.parseToJsonElement(text).jsonObject
-                    val id = msg.getValue("id")
-                    val command = msg.getValue("command").jsonPrimitive.content
-                    val result = try {
-                        if (command == "device.guide") {
-                            // Static text, the same answer the gadget link gives.
-                            LinkResult.ok(buildJsonObject { put("format", "markdown"); put("guide", DeviceGuide.text) })
-                        } else {
-                            perform(command, msg["params"]?.jsonObject ?: JsonObject(emptyMap()))
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        failure(e.javaClass.simpleName)
-                    }
-                    webSocket.send(buildJsonObject { put("id", id); put("result", result); put("phone_ms", SystemClock.elapsedRealtime() - received) }.toString())
-                }
+                inbox.trySend(webSocket to text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -141,7 +151,12 @@ class Bridge(private val context: Context) {
     /** Owner's Stop/Resume. While stopped every phone action is refused, so Muse cannot tap Resume. */
     fun setStopped(stopped: Boolean) {
         prefs.edit().putBoolean("stopped", stopped).commit()
-        if (stopped) dispatcher.stopAll()
+        if (stopped) {
+            dispatcher.stopAll()
+            // Stop means stop: the wake-phrase microphone goes off too.
+            prefs.edit().putBoolean("wake_enabled", false).apply()
+            context.stopService(Intent(context, WakeWordService::class.java))
+        }
         notifyState()
     }
 
@@ -164,6 +179,7 @@ class Bridge(private val context: Context) {
     fun stop() {
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
         dispatcher.stopAll()
+        context.stopService(Intent(context, WakeWordService::class.java))
         scope.cancel()
         socket?.cancel()
     }

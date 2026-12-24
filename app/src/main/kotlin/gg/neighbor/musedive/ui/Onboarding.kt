@@ -107,7 +107,7 @@ fun Onboarding(resumes: Int, onPair: () -> Unit, onDone: () -> Unit) {
             }
             SetupAction.ASSISTANT -> SettingsLinks.open(context, SettingsLinks.defaultApps())
             SetupAction.START -> {
-                if (state.essentials) MuseLinkService.start(context, withMicrophone = state.microphone)
+                if (state.essentials && state.paired) MuseLinkService.start(context, withMicrophone = state.microphone)
                 onDone()
             }
             SetupAction.HOME -> onDone()

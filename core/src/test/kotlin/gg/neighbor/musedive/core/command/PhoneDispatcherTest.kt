@@ -118,13 +118,16 @@ class PhoneDispatcherTest {
     @Test
     fun screenReturnsTextsImageAndUploadPath() = runTest {
         phone.show("Hello" to (100.0 to 100.0))
-        val p = dispatcher.handle("phone.screen", JsonObject(emptyMap())).payload()
+        // Images are opt-in now: a bare phone.screen is text + upload only.
+        val bare = dispatcher.handle("phone.screen", JsonObject(emptyMap())).payload()
+        assertNull(bare["data_base64"])
+        val p = dispatcher.handle("phone.screen", params("include_image" to true)).payload()
         assertEquals(411, p["width"]!!.jsonPrimitive.int)
         assertEquals("jpeg-base64", p["format"]!!.jsonPrimitive.content)
         assertEquals("AQID", p["data_base64"]!!.jsonPrimitive.content)
         assertEquals("gadget-data/android-screen.jpg", p["vm_image_path"]!!.jsonPrimitive.content)
         phone.shot = Screenshot.Unavailable("api_level")
-        val textOnly = dispatcher.handle("phone.screen", JsonObject(emptyMap())).payload()
+        val textOnly = dispatcher.handle("phone.screen", params("include_image" to true)).payload()
         assertEquals("api_level", textOnly["image_unavailable"]!!.jsonPrimitive.content)
         assertEquals(1, textOnly["texts"]!!.jsonArray.size)
     }
@@ -139,7 +142,7 @@ class PhoneDispatcherTest {
         val bare = dispatcher.handle("phone.screen", params("include_image" to false, "upload" to false)).payload()
         assertNull(bare["vm_image_path"])
         assertTrue(phone.shotsAsked.isEmpty(), "no screenshot is taken when nothing needs it")
-        val inline = dispatcher.handle("phone.screen", params("upload" to false)).payload()
+        val inline = dispatcher.handle("phone.screen", params("upload" to false, "include_image" to true)).payload()
         assertNull(inline["vm_image_path"])
         assertEquals("AQID", inline["data_base64"]!!.jsonPrimitive.content)
     }

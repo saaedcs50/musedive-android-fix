@@ -87,10 +87,18 @@ Allow restricted settings** before the accessibility service can be enabled.
 
 ### Updating without losing settings
 
-Android installs an update only if it is signed with the same key as the installed app. These are debug builds, and
-this repo sets no signing key, so two GitHub builds (or two computers) usually sign differently. Keep the
-`debug.keystore` of the build you installed and sign later APKs with it. **Do not uninstall to force an update:**
-that erases the Worker URL, phone key and blocked apps.
+Android installs an update only if it is signed with the same key as the installed app. **Do not uninstall to
+force an update:** that erases the Worker URL, phone key and blocked apps.
+
+To make GitHub Actions builds update in place, add these repository **Secrets** (Settings → Secrets and
+variables → Actions) once, from the keystore of the build you installed — never commit the keystore itself:
+
+- `MUSEDIVE_KEYSTORE_BASE64` — `base64 -w0 your.keystore`
+- `MUSEDIVE_KEYSTORE_PASSWORD`
+- `MUSEDIVE_KEY_ALIAS`
+- `MUSEDIVE_KEY_PASSWORD`
+
+Without them CI still builds, but with a throwaway debug key that will not update an existing install.
 
 ## Step 4 — Set up the app (skip pairing)
 
@@ -133,8 +141,8 @@ message and text — all landing in your real Muse conversation.
   instantly. Blocked apps are never opened.
 - Screen content and screenshots go to your Muse on Meta's servers when a
   command requests them. There is no live stream: the screen is read only
-  when a command runs. `phone_screen` includes a screenshot unless the call
-  sets `include_image=false`.
+  when a command runs. `phone_screen` is text-only unless the call sets
+  `include_image=true`.
 - While any app is blocked, the bridge also refuses to read or touch the
   notification shade and popups. Widgets and the recent-apps screen can
   still show a blocked app's content.

@@ -71,6 +71,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation(files("libs/sherpa-onnx.aar"))
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.material3)

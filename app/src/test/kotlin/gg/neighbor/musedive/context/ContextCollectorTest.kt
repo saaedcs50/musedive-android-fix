@@ -16,6 +16,20 @@ class RedactorTest {
         assertEquals("كود التحقق هو [redacted] لا تشاركه", Redactor.scrub("كود التحقق هو 4455 لا تشاركه"))
     }
 
+    @Test fun loginCodesAndPinsAreRemoved() {
+        assertEquals("Your login code is [redacted]", Redactor.scrub("Your login code is 123456"))
+        assertEquals("PIN: [redacted]", Redactor.scrub("PIN: 4829"))
+        assertEquals("Code [redacted]", Redactor.scrub("Code 123456"))
+        assertEquals("الرقم السري [redacted]", Redactor.scrub("الرقم السري 4829"))
+        assertEquals("iban [redacted] ok", Redactor.scrub("iban eg380019000500000000263180002 ok"))
+    }
+
+    @Test fun sensitiveAppsAreExcluded() {
+        assertTrue(Redactor.isSensitive("com.qnb.mobile", null))
+        assertTrue(Redactor.isSensitive("com.google.android.apps.authenticator2", "Authenticator"))
+        assertFalse(Redactor.isSensitive("com.whatsapp", "أحمد"))
+    }
+
     @Test fun passwordsAreRemoved() {
         assertEquals("password: [redacted]", Redactor.scrub("password: hunter2"))
         assertEquals("كلمة السر هي [redacted]", Redactor.scrub("كلمة السر هي abc123"))

@@ -10,11 +10,12 @@ import android.content.Intent
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import kotlinx.serialization.json.put
 
 /**
- * Records every notification the owner receives — including personal WhatsApp, by his explicit
- * order (2026-12-24), with no app exceptions. Redaction still applies before storage, and
- * banking/wallet notifications keep only the minimum. Nothing is ever sent or replied to.
+ * Records notifications only after the owner's independent Context opt-in. Blocked (Details)
+ * and banking/wallet/auth apps are excluded entirely; redaction applies before storage.
+ * Nothing is ever sent or replied to.
  */
 class ContextNotificationListener : NotificationListenerService() {
 
@@ -51,29 +52,22 @@ class ContextNotificationListener : NotificationListenerService() {
             lastMessage = last?.text?.toString()
         }
         val body = listOfNotNull(lastMessage, big, text).firstOrNull { it.isNotBlank() }
-        val extra = buildString {
-            append("{")
-            val parts = mutableListOf<String>()
-            sender?.let { parts += "\"sender\":${jsonString(Redactor.scrub(it))}" }
-            (conversation ?: sub)?.let { parts += "\"conversation\":${jsonString(Redactor.scrub(it))}" }
-            parts += "\"key\":${jsonString(sbn.key)}"
-            append(parts.joinToString(","))
-            append("}")
-        }
+        val extra = kotlinx.serialization.json.buildJsonObject {
+            sender?.let { put("sender", Redactor.scrub(it)) }
+            (conversation ?: sub)?.let { put("conversation", Redactor.scrub(it)) }
+            put("key", sbn.key)
+        }.toString()
         ContextCollector.record(
             this, ContextPrefs.NOTIFICATIONS, "notification",
             pkg = sbn.packageName, title = title, body = body, extra = extra, ts = sbn.postTime,
         )
     }
 
-    private fun jsonString(value: String?): String =
-        "\"" + (value ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
-            .replace("\n", "\\n").replace("\r", "\\r") + "\""
 }
 
-/** Hourly tick + reboot: snapshots and the batch upload survive restarts. */
+/** Reboot: re-arm the WorkManager periodic work (only if the owner opted in). */
 class ContextTickReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        ContextCollector.tick(context)
+        ContextCollector.schedule(context)
     }
 }

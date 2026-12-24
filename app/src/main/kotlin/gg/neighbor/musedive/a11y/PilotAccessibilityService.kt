@@ -62,18 +62,18 @@ class PilotAccessibilityService : AccessibilityService() {
     private var lastForegroundTs: Long = 0
 
     /**
-     * Context Collector: foreground app + window title on meaningful changes, throttled.
-     * Only the event's window title is taken — never node text, never password fields — and
-     * blocked apps (banking, Vodafone Cash) contribute their package name only, no title.
+     * Context Collector: foreground app on meaningful changes, throttled. Only the app label
+     * and package are taken — AccessibilityEvent.text is NOT a window title (it can carry
+     * screen content), so it is never read here. Blocked/sensitive apps are excluded in
+     * ContextCollector.record.
      */
     private fun recordForeground(event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         if (pkg == packageName || pkg == "com.android.systemui") return
-        val blocked = museDive.prefs.policy.value.blockedPackages
-        val title = if (pkg in blocked) null
-        else event.text?.joinToString(" ") { it.toString() }?.trim()?.takeIf { it.isNotEmpty() }
-            ?.take(200)
+        val title = runCatching {
+            packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
+        }.getOrNull()
         val now = System.currentTimeMillis()
         if (!gg.neighbor.musedive.context.ContextLogic.shouldRecordForeground(
                 lastForegroundPkg, lastForegroundTitle, lastForegroundTs, pkg, title, now,

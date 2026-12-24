@@ -62,6 +62,12 @@ class WakeWordService : Service() {
         if (!prefs.getBoolean("wake_enabled", false) || prefs.getBoolean("stopped", false)) {
             stopSelf(); return START_NOT_STICKY
         }
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            fail("microphone permission not granted")
+            return START_NOT_STICKY
+        }
         if (!running) { running = true; worker = thread(name = "wake-kws") { listenLoop() } }
         // Not sticky: a restart from the background gets no microphone on
         // Android 11+ and would show "listening" while hearing silence.
@@ -90,10 +96,11 @@ class WakeWordService : Service() {
         )
         val spotter = try {
             KeywordSpotter(assets, config)
-        } catch (e: Exception) {
-            getSharedPreferences("bridge", MODE_PRIVATE).edit()
-                .putString("wake_status", "kws init failed: ${e.message}").apply()
-            stopSelf(); return
+        } catch (e: Throwable) {
+            // Native init failures (UnsatisfiedLinkError etc.) must not kill the app:
+            // stay foreground with a visible error instead of dying silently.
+            fail("kws init failed: ${e.javaClass.simpleName}: ${e.message}")
+            return
         }
         var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
         var record: AudioRecord? = null
@@ -105,8 +112,11 @@ class WakeWordService : Service() {
             MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
             maxOf(minBuf, 16000))
-        if (record.state != AudioRecord.STATE_INITIALIZED) { stopSelf(); return }
+        if (record.state != AudioRecord.STATE_INITIALIZED) { fail("microphone unavailable (permission?)"); return }
         record.startRecording()
+        getSharedPreferences("bridge", MODE_PRIVATE).edit()
+            .putString("wake_status", "listening")
+            .putBoolean("wake_listening", true).apply()
         val buffer = ShortArray(1600) // 0.1 s chunks
         val audio = getSystemService(AudioManager::class.java)
             while (running) {
@@ -125,15 +135,30 @@ class WakeWordService : Service() {
                     }
                 }
             }
-        } catch (e: Exception) {
-            getSharedPreferences("bridge", MODE_PRIVATE).edit()
-                .putString("wake_status", "kws failed: ${e.message}").apply()
+        } catch (e: Throwable) {
+            fail("kws failed: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
             running = false
             runCatching { record?.stop() }
             record?.release()
             stream?.release(); spotter.release()
         }
+    }
+
+    /** Visible failure: persist status, update the ongoing notification, stop cleanly. */
+    private fun fail(reason: String) {
+        running = false
+        getSharedPreferences("bridge", MODE_PRIVATE).edit()
+            .putString("wake_status", reason)
+            .putBoolean("wake_listening", false).apply()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("السمع وقف: خطأ")
+            .setContentText(reason)
+            .setOngoing(false).build())
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf()
     }
 
     private fun onWake() {
@@ -153,7 +178,8 @@ class WakeWordService : Service() {
 
     override fun onDestroy() {
         running = false
-        worker?.join(2000)
+        getSharedPreferences("bridge", MODE_PRIVATE).edit()
+            .putBoolean("wake_listening", false).apply()
         super.onDestroy()
     }
 

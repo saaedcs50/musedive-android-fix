@@ -34,11 +34,30 @@ class ContextActivity : Activity() {
         }
         layout.addView(TextView(this).apply {
             text = "مراقبة السياق (Context Collector)\n" +
-                "بيجمع إشعاراتك واستخدامك للتطبيقات والتطبيق الحالي وحالة الموبايل، " +
-                "وبيرفع ملخص كل ساعة للـWorker عشان لانا يبقى عندها سياق كامل. " +
-                "أكواد التحقق وكلمات السر وأرقام البطاقات بتتشال قبل الحفظ، " +
-                "وزرار الإيقاف العام بيوقف الجمع فورًا."
+                "موافقة مستقلة: مفيش جمع ولا رفع قبل ما توافق هنا صراحة، وكل المصادر مقفولة افتراضيًا.\n" +
+                "لو وافقت وفعّلت مصدر: بيجمع إشعاراتك (بعد شيل أكواد التحقق وكلمات السر وأرقام البطاقات)، " +
+                "واستخدام التطبيقات، والتطبيق الحالي (اسم التطبيق بس، من غير نصوص شاشة)، وحالة الموبايل " +
+                "(بطارية/شبكة/ميديا/منطقة تقريبية حوالي 1 كم، من غير إحداثيات دقيقة). " +
+                "البيانات بتتخزن مشفرة على الموبايل وبترفع كل ساعة للـWorker بتاعك، وبتتمسح بعد 7 أيام. " +
+                "تطبيقات البنوك والمحافظ والمصادقة والتطبيقات المحظورة في Details مستثناة تمامًا. " +
+                "زرار الإيقاف العام بيوقف الجمع والرفع فورًا."
             textSize = 16f
+        })
+        layout.addView(Button(this).apply {
+            text = "أوافق على مراقبة السياق وأفعّلها"
+            setOnClickListener {
+                ContextPrefs.setOptedIn(this@ContextActivity, true)
+                ContextCollector.schedule(this@ContextActivity)
+                refresh()
+            }
+        })
+        layout.addView(Button(this).apply {
+            text = "إلغاء موافقة مراقبة السياق (إيقاف كل الجمع)"
+            setOnClickListener {
+                ContextPrefs.setOptedIn(this@ContextActivity, false)
+                ContextCollector.schedule(this@ContextActivity)
+                refresh()
+            }
         })
 
         fun source(label: String, key: String) = Switch(this).apply {
@@ -52,8 +71,8 @@ class ContextActivity : Activity() {
         val switches = listOf(
             source("الإشعارات (كلها، بما فيها واتساب)", ContextPrefs.NOTIFICATIONS),
             source("استخدام التطبيقات (وقت وفتحات)", ContextPrefs.USAGE),
-            source("التطبيق الحالي وعنوان الشاشة", ContextPrefs.FOREGROUND),
-            source("حالة الموبايل (بطارية/شبكة/ميديا/مكان)", ContextPrefs.STATE),
+            source("التطبيق الحالي (اسم التطبيق بس)", ContextPrefs.FOREGROUND),
+            source("حالة الموبايل (بطارية/شبكة/ميديا/منطقة تقريبية)", ContextPrefs.STATE),
         )
         switches.forEach { layout.addView(it) }
 
@@ -117,12 +136,34 @@ class ContextActivity : Activity() {
                 }.start()
             }
         })
+        layout.addView(Switch(this).apply {
+            text = "الرفع للـWorker (منفصل عن الجمع)"
+            isChecked = ContextPrefs.uploadEnabled(this@ContextActivity)
+            setOnCheckedChangeListener { _, value ->
+                ContextPrefs.setUploadEnabled(this@ContextActivity, value)
+                refresh()
+            }
+        })
         layout.addView(Button(this).apply {
-            text = "امسح كل البيانات المجمعة"
+            text = "امسح البيانات من الموبايل بس"
             setOnClickListener {
                 ContextCollector.store(this@ContextActivity).clear()
                 refresh()
             }
+        })
+        layout.addView(Button(this).apply {
+            text = "امسح البيانات من الـWorker"
+            setOnClickListener {
+                status.text = "بيمسح من الـWorker…"
+                Thread {
+                    val result = ContextCollector.deleteOnWorker(this@ContextActivity)
+                    runOnUiThread { status.text = "نتيجة مسح الـWorker: $result"; refresh() }
+                }.start()
+            }
+        })
+        layout.addView(TextView(this).apply {
+            text = "ملحوظة: اللي اتسحب قبل كده لمحادثة Muse له عمر منفصل وبيتدار من المحادثة نفسها."
+            textSize = 13f
         })
         setContentView(ScrollView(this).apply { addView(layout) })
         ContextCollector.schedule(this)
@@ -151,6 +192,8 @@ class ContextActivity : Activity() {
             appendLine("أحداث معلقة للرفع: ${store.count(pendingOnly = true)}")
             appendLine("إجمالي الأحداث المحفوظة (7 أيام): ${store.count(pendingOnly = false)}")
             appendLine("آخر رفع: $lastText")
+            appendLine("موافقة مراقبة السياق: ${if (ContextPrefs.optedIn(this@ContextActivity)) "مفعّلة" else "مش مفعّلة (مفيش جمع ولا رفع)"}")
+            appendLine("الرفع للـWorker: ${if (ContextPrefs.uploadEnabled(this@ContextActivity)) "مفعّل" else "واقف"}")
             appendLine("الإيقاف العام: ${if (ContextPrefs.stopped(this@ContextActivity)) "شغال (الجمع واقف)" else "مش شغال"}")
             appendLine("الصلاحيات الناقصة:")
             if (!notificationsOn) appendLine("• Notification Access — فعّل MuseDive من الزرار اللي تحت")

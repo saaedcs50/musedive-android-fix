@@ -3,8 +3,6 @@
 
 package gg.neighbor.musedive.context
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.ComponentName
@@ -20,8 +18,17 @@ import android.media.session.PlaybackState
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
-import android.os.SystemClock
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import gg.neighbor.musedive.bridge.SecureKeyStore
+import java.util.concurrent.TimeUnit
+import kotlin.math.round
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -50,6 +57,10 @@ object ContextCollector {
         ts: Long = System.currentTimeMillis(),
     ): Boolean {
         if (!ContextPrefs.collecting(context, source)) return false
+        // Blocked (Details) and banking/wallet/auth apps are excluded from ALL sources.
+        if (pkg != null && (pkg in ContextPrefs.blockedPackages(context) ||
+                Redactor.isSensitive(pkg, title))
+        ) return false
         val (t, b) = if (type == "notification") Redactor.scrubNotification(pkg, title, body)
         else Redactor.scrub(title) to Redactor.scrub(body)
         return store(context).insert(
@@ -57,31 +68,33 @@ object ContextCollector {
         )
     }
 
-    /** Hourly heartbeat: snapshot usage + state, upload a batch, keep the alarm armed. */
+    /** Hourly heartbeat via WorkManager: survives process death, retries with network. */
     fun tick(context: Context) {
-        val app = context.applicationContext
-        schedule(app)
-        Thread {
-            runCatching { usageSnapshot(app) }
-            runCatching { stateSnapshot(app) }
-            runCatching { upload(app) }
-        }.start()
+        if (!ContextPrefs.optedIn(context)) return
+        runCatching {
+            WorkManager.getInstance(context.applicationContext).enqueue(
+                OneTimeWorkRequestBuilder<ContextWorker>().build(),
+            )
+        }
     }
 
     fun schedule(context: Context) {
         val app = context.applicationContext
-        val alarm = app.getSystemService(AlarmManager::class.java) ?: return
-        val intent = Intent(app, ContextTickReceiver::class.java)
-        val pending = PendingIntent.getBroadcast(
-            app, 4712, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        // Inexact: hourly context does not need to wake the phone on the minute.
-        alarm.setInexactRepeating(
-            AlarmManager.ELAPSED_REALTIME_WAKEUP,
-            SystemClock.elapsedRealtime() + ContextLogic.UPLOAD_INTERVAL_MS,
-            ContextLogic.UPLOAD_INTERVAL_MS, pending,
-        )
+        // Never crash app startup if WorkManager init is unavailable (e.g. unit tests).
+        val wm = runCatching { WorkManager.getInstance(app) }.getOrNull() ?: return
+        if (!ContextPrefs.optedIn(app)) {
+            wm.cancelUniqueWork(WORK_NAME)
+            return
+        }
+        val request = PeriodicWorkRequestBuilder<ContextWorker>(1, TimeUnit.HOURS)
+            .setConstraints(
+                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+            )
+            .build()
+        wm.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
     }
+
+    const val WORK_NAME = "context-collector-hourly"
 
     // ---- UsageStats: per-app foreground time, opens and sessions over the last 24h. ----
 
@@ -108,8 +121,12 @@ object ContextCollector {
                 opens[event.packageName] = (opens[event.packageName] ?: 0) + 1
             }
         }
+        val excluded = ContextPrefs.blockedPackages(context)
         val stats = manager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, dayAgo, now)
-            .filter { it.totalTimeInForeground > 0 }
+            .filter {
+                it.totalTimeInForeground > 0 && it.packageName !in excluded &&
+                    !Redactor.isSensitive(it.packageName, null)
+            }
             .sortedByDescending { it.totalTimeInForeground }
             .take(30)
         if (stats.isEmpty()) return
@@ -172,7 +189,11 @@ object ContextCollector {
             val manager = context.getSystemService(MediaSessionManager::class.java) ?: return null
             val component = ComponentName(context, ContextNotificationListener::class.java)
             val session = manager.getActiveSessions(component)
-                .firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+                .firstOrNull {
+                    it.playbackState?.state == PlaybackState.STATE_PLAYING &&
+                        it.packageName !in ContextPrefs.blockedPackages(context) &&
+                        !Redactor.isSensitive(it.packageName, null)
+                }
                 ?: return null
             val meta = session.metadata
             buildJsonObject {
@@ -199,9 +220,12 @@ object ContextCollector {
                     .getFromLocation(location.latitude, location.longitude, 1)
                     ?.firstOrNull()?.let { listOfNotNull(it.subLocality, it.locality).joinToString(", ") }
             }.getOrNull()?.takeIf { it.isNotBlank() }
+            // Coarse area only (~1 km grid): raw coordinates never leave the phone.
             buildJsonObject {
                 label?.let { put("label", it) }
-                put("lat", location.latitude); put("lon", location.longitude)
+                put("area_lat", round(location.latitude * 100) / 100)
+                put("area_lon", round(location.longitude * 100) / 100)
+                put("precision", "approx_1km")
                 put("at", location.time)
             }
         }.getOrNull()
@@ -212,7 +236,7 @@ object ContextCollector {
     /** Returns a short status string; safe to call from a background thread only. */
     fun upload(context: Context, force: Boolean = false): String {
         val app = context.applicationContext
-        if (ContextPrefs.stopped(app)) return "stopped"
+        if (!ContextPrefs.uploadAllowed(app)) return "upload off (no opt-in, upload switch off, or Stop)"
         val now = System.currentTimeMillis()
         if (!force && !ContextLogic.uploadDue(ContextPrefs.lastUpload(app), now)) return "not due"
         val prefs = app.getSharedPreferences("bridge", Context.MODE_PRIVATE)
@@ -256,5 +280,41 @@ object ContextCollector {
         ContextPrefs.setLastUploadStatus(app, status)
         store(app).prune(now)
         return status
+    }
+
+    /** Delete every context event stored on the Worker. Returns a short status. */
+    fun deleteOnWorker(context: Context): String {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences("bridge", Context.MODE_PRIVATE)
+        val base = prefs.getString("url", "").orEmpty().trim().trimEnd('/')
+        val key = SecureKeyStore.read(app).trim()
+        if (!base.startsWith("https://") || key.isEmpty()) return "bridge not configured"
+        return runCatching {
+            val conn = URL("$base/context-delete").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.setRequestProperty("Authorization", "Bearer $key")
+            conn.connectTimeout = 10_000; conn.readTimeout = 15_000
+            conn.doOutput = true
+            conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode in 200..299) "ok: worker context deleted"
+            else "worker HTTP ${conn.responseCode}"
+        }.getOrElse { "failed: ${it.javaClass.simpleName}" }
+    }
+}
+
+/** Periodic snapshot + upload. WorkManager owns timing, network constraint and retries. */
+class ContextWorker(context: Context, params: WorkerParameters) :
+    CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        if (!ContextPrefs.optedIn(applicationContext)) return Result.success()
+        runCatching { ContextCollector.usageSnapshot(applicationContext) }
+        runCatching { ContextCollector.stateSnapshot(applicationContext) }
+        val status = runCatching { ContextCollector.upload(applicationContext) }
+            .getOrElse { "failed" }
+        return if (status.startsWith("failed") || status.startsWith("worker HTTP")) {
+            Result.retry()
+        } else {
+            Result.success()
+        }
     }
 }

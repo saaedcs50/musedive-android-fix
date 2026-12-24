@@ -40,7 +40,7 @@ class Bridge(private val context: Context) {
     )
     private var socket: WebSocket? = null
     // One queue, one consumer: commands run in arrival order, never reordered by scheduling.
-    private val inbox = Channel<Pair<WebSocket, String>>(Channel.UNLIMITED)
+    private val inbox = Channel<Pair<WebSocket, String>>(32) // bounded: reject under pressure, never queue unboundedly
     private var retry: Job? = null
 
     init {
@@ -89,7 +89,24 @@ class Bridge(private val context: Context) {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                inbox.trySend(webSocket to text)
+                if (inbox.trySend(webSocket to text).isFailure) {
+                    // Queue full: answer busy immediately instead of silently piling up.
+                    val id = runCatching {
+                        Json.parseToJsonElement(text).jsonObject["id"]
+                    }.getOrNull()
+                    if (id != null) {
+                        webSocket.send(
+                            buildJsonObject {
+                                put("id", id)
+                                put("result", buildJsonObject {
+                                    put("ok", false)
+                                    put("error", "phone busy: command queue full, retry shortly")
+                                })
+                                put("phone_ms", 0)
+                            }.toString(),
+                        )
+                    }
+                }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {

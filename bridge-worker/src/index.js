@@ -5,7 +5,7 @@ const json = (body, status = 200) => Response.json(body, { status });
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
-    const key = { "/mcp": env.MCP_KEY, "/status": env.MCP_KEY, "/phone": env.PHONE_KEY, "/phone-status": env.PHONE_KEY, "/context-push": env.PHONE_KEY }[path];
+    const key = { "/mcp": env.MCP_KEY, "/status": env.MCP_KEY, "/phone": env.PHONE_KEY, "/phone-status": env.PHONE_KEY, "/context-push": env.PHONE_KEY, "/context-delete": env.PHONE_KEY }[path];
     if (key === undefined) return new Response("not found", { status: 404 });
     if (!key || req.headers.get("Authorization") !== `Bearer ${key}`) return new Response("unauthorized", { status: 401 });
     return env.PHONE.get(env.PHONE.idFromName("main")).fetch(req);
@@ -28,6 +28,10 @@ export class Phone extends DurableObject {
     }
     if (path === "/status" || path === "/phone-status") {
       return json({ phone: !!this.socket(), tools: Object.keys((await this.ctx.storage.get("tools")) || {}).length, last: this.last, context_pending: this.contextPending() });
+    }
+    if (path === "/context-delete") {
+      if (req.method !== "POST") return new Response(null, { status: 405 });
+      return json(this.contextDelete());
     }
     if (path === "/context-push") {
       if (req.method !== "POST") return new Response(null, { status: 405 });
@@ -61,17 +65,47 @@ export class Phone extends DurableObject {
         type TEXT NOT NULL,
         pkg TEXT, title TEXT, body TEXT, extra TEXT,
         pulled INTEGER NOT NULL DEFAULT 0,
-        received_at INTEGER NOT NULL
+        received_at INTEGER NOT NULL,
+        leased_until INTEGER NOT NULL DEFAULT 0
       )`
     );
+    // Migrate pre-test15 tables.
+    const cols = [...this.ctx.storage.sql.exec("PRAGMA table_info(context_events)")].map((r) => r.name);
+    if (!cols.includes("leased_until")) {
+      this.ctx.storage.sql.exec("ALTER TABLE context_events ADD COLUMN leased_until INTEGER NOT NULL DEFAULT 0");
+    }
+  }
+
+  // 7-day retention is enforced on every push/pull/delete/status AND by a daily
+  // Durable Object alarm, so it holds even if no new batches ever arrive.
+  contextCleanup() {
+    this.contextTable();
+    this.ctx.storage.sql.exec(
+      "DELETE FROM context_events WHERE ts < ?", Date.now() - 7 * 24 * 60 * 60 * 1000);
+  }
+
+  async ensureAlarm() {
+    const current = await this.ctx.storage.getAlarm();
+    if (!current) await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
+  }
+
+  async alarm() {
+    this.contextCleanup();
+    await this.ctx.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
+  }
+
+  contextDelete() {
+    this.contextTable();
+    const before = this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM context_events").one().n;
+    this.ctx.storage.sql.exec("DELETE FROM context_events");
+    return { ok: true, deleted: before, pending: 0 };
   }
 
   contextPush(events) {
-    this.contextTable();
+    this.contextCleanup();
+    this.ensureAlarm();
     const sql = this.ctx.storage.sql;
     const now = Date.now();
-    // Raw context lives at most 7 days on the Worker too, pulled or not.
-    sql.exec("DELETE FROM context_events WHERE ts < ?", now - 7 * 24 * 60 * 60 * 1000);
     let stored = 0;
     for (const e of events.slice(0, 500)) {
       if (!e || typeof e.id !== "string" || typeof e.ts !== "number" || typeof e.type !== "string") continue;
@@ -91,27 +125,41 @@ export class Phone extends DurableObject {
   }
 
   contextPending() {
-    this.contextTable();
+    this.contextCleanup();
     return this.ctx.storage.sql.exec("SELECT COUNT(*) AS n FROM context_events WHERE pulled = 0").one().n;
   }
 
-  // Pull events after a watermark seq; pulled rows are marked, never re-served.
+  // Pull leases events for 10 minutes instead of marking them pulled: only an explicit
+  // context_ack confirms receipt. Unacked events are re-served after the lease expires.
   contextPull(args) {
-    this.contextTable();
+    this.contextCleanup();
+    this.ensureAlarm();
     const sql = this.ctx.storage.sql;
+    const now = Date.now();
     const since = Number.isFinite(args.since) ? Math.max(0, Math.floor(args.since)) : 0;
     const limit = Math.min(500, Math.max(1, Math.floor(args.limit) || 200));
     const rows = [...sql.exec(
-      "SELECT seq, id, ts, type, pkg, title, body, extra FROM context_events WHERE pulled = 0 AND seq > ? ORDER BY seq ASC LIMIT ?",
-      since, limit,
+      "SELECT seq, id, ts, type, pkg, title, body, extra FROM context_events WHERE pulled = 0 AND leased_until <= ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+      now, since, limit,
     )];
     const events = rows.map((r) => ({
       seq: r.seq, id: r.id, ts: r.ts, type: r.type, pkg: r.pkg, title: r.title, body: r.body,
       extra: r.extra ? JSON.parse(r.extra) : null,
     }));
     const watermark = rows.length ? rows[rows.length - 1].seq : since;
-    if (rows.length) sql.exec("UPDATE context_events SET pulled = 1 WHERE seq <= ? AND pulled = 0", watermark);
-    return { events, watermark, pending: this.contextPending() };
+    if (rows.length) {
+      sql.exec("UPDATE context_events SET leased_until = ? WHERE pulled = 0 AND seq <= ? AND seq > ?",
+        now + 10 * 60 * 1000, watermark, since);
+    }
+    return { events, watermark, pending: this.contextPending(), ack_required: rows.length > 0 };
+  }
+
+  contextAck(args) {
+    this.contextCleanup();
+    const watermark = Number.isFinite(args.watermark) ? Math.max(0, Math.floor(args.watermark)) : 0;
+    this.ctx.storage.sql.exec(
+      "UPDATE context_events SET pulled = 1, leased_until = 0 WHERE pulled = 0 AND seq <= ?", watermark);
+    return { ok: true, watermark, pending: this.contextPending() };
   }
 
   async tools() {
@@ -123,7 +171,7 @@ export class Phone extends DurableObject {
     }));
     phoneTools.push({
       name: "context_pull",
-      description: "Pull collected owner-context events (notifications incl. WhatsApp, app usage, foreground app/screen, device state) uploaded hourly by MuseDive's Context Collector. Pass since=<last watermark> (0 first time); returns events, the new watermark, and pending count. Pulled events are marked and not served again. Works while the phone is offline.",
+      description: "Pull collected owner-context events (notifications, app usage, foreground app, device state) uploaded hourly by MuseDive's Context Collector, only while the owner opted in. Pass since=<last watermark> (0 first time); returns events, the new watermark, and pending count. Events are leased for 10 minutes, not marked pulled: call context_ack with the watermark after receiving them, or they will be served again. Works while the phone is offline.",
       inputSchema: {
         type: "object",
         properties: {
@@ -133,13 +181,25 @@ export class Phone extends DurableObject {
         required: [],
       },
     });
+    phoneTools.push({
+      name: "context_ack",
+      description: "Confirm receipt of context_pull events up to watermark; only then are they marked pulled and never served again.",
+      inputSchema: { type: "object", properties: { watermark: { type: "number" } }, required: ["watermark"] },
+    });
+    phoneTools.push({
+      name: "context_delete",
+      description: "Delete ALL context events stored on the Worker. Irreversible.",
+      inputSchema: { type: "object", properties: {}, required: [] },
+    });
     return phoneTools;
   }
 
   async call(tool, args) {
     const fail = (text) => ({ isError: true, content: [{ type: "text", text }] });
-    if (tool === "context_pull") {
-      const result = this.contextPull(args || {});
+    if (tool === "context_pull" || tool === "context_ack" || tool === "context_delete") {
+      const result = tool === "context_pull" ? this.contextPull(args || {})
+        : tool === "context_ack" ? this.contextAck(args || {})
+        : this.contextDelete();
       return { isError: false, content: [{ type: "text", text: JSON.stringify(result) }] };
     }
     const defs = (await this.ctx.storage.get("tools")) || {};

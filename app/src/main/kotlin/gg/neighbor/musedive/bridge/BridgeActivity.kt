@@ -21,8 +21,14 @@ class BridgeActivity : Activity() {
         }
         val state = TextView(this)
         fun show(stopped: Boolean = prefs.getBoolean("stopped", false)) {
+            val wake = when {
+                prefs.getBoolean("wake_listening", false) -> "\nبيسمع دلوقتي: «يا لانا»"
+                prefs.getBoolean("wake_enabled", false) ->
+                    "\nالسمع مش شغال: " + prefs.getString("wake_status", "unknown")
+                else -> "\nالسمع واقف."
+            }
             state.text = "Status: " + prefs.getString("status", "not configured") +
-                if (stopped) "\nمتوقف: Muse مش هيقدر يتحكم. اضغط استئناف" else ""
+                if (stopped) "\nمتوقف: Muse مش هيقدر يتحكم. اضغط استئناف" else "" + wake
         }
         val save = Button(this).apply {
             text = "Save and connect"
@@ -65,10 +71,18 @@ class BridgeActivity : Activity() {
         val wakeOn = Button(this).apply {
             text = "تشغيل السمع: يا لانا"
             setOnClickListener {
-                prefs.edit().putBoolean("wake_enabled", true).commit()
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 4714)
+                    state.text = "اسمح بالميكروفون الأول، وبعدين دوس تشغيل السمع تاني."
+                    return@setOnClickListener
+                }
+                prefs.edit().putBoolean("wake_enabled", true)
+                    .putString("wake_status", "starting").commit()
                 ContextCompat.startForegroundService(
                     this@BridgeActivity, Intent(this@BridgeActivity, WakeWordService::class.java))
-                state.text = "بيسمع دلوقتي: «يا لانا»"
+                state.text = "بيشغّل السمع… دوس Refresh بعد ثواني للتأكد."
             }
         }
         val wakeOff = Button(this).apply {

@@ -7,10 +7,20 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Local event queue. Raw events live at most 7 days, uploaded or not; the dedup key is unique
- * so reposts and accessibility storms collapse into one row.
+ * so reposts and accessibility storms collapse into one row. Title/body/extra are encrypted
+ * at rest with an Android Keystore AES-GCM key (prefix "enc1:"); pre-test15 plaintext rows
+ * still read back and age out within the 7-day retention.
  */
 class ContextStore(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "context.db", null, 1) {
@@ -41,8 +51,8 @@ class ContextStore(context: Context) :
         prune(db, System.currentTimeMillis())
         val values = ContentValues().apply {
             put("id", e.id); put("ts", e.ts); put("type", e.type)
-            put("pkg", e.pkg); put("title", e.title); put("body", e.body)
-            put("extra", e.extra); put("dedup", e.dedupKey)
+            put("pkg", e.pkg); put("title", encrypt(e.title)); put("body", encrypt(e.body))
+            put("extra", encrypt(e.extra)); put("dedup", e.dedupKey)
         }
         return db.insertWithOnConflict("events", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
@@ -57,8 +67,8 @@ class ContextStore(context: Context) :
             while (c.moveToNext()) {
                 out += ContextEvent(
                     id = c.getString(0), ts = c.getLong(1), type = c.getString(2),
-                    pkg = c.getString(3), title = c.getString(4), body = c.getString(5),
-                    extra = c.getString(6),
+                    pkg = c.getString(3), title = decrypt(c.getString(4)), body = decrypt(c.getString(5)),
+                    extra = decrypt(c.getString(6)),
                 )
             }
         }
@@ -101,4 +111,41 @@ class ContextStore(context: Context) :
     private fun prune(db: SQLiteDatabase, now: Long) {
         db.delete("events", "ts < ?", arrayOf(ContextLogic.retentionCutoff(now).toString()))
     }
+}
+
+private const val ENC_PREFIX = "enc1:"
+private const val KEY_ALIAS = "musedive-context-db"
+
+private fun secretKey(): SecretKey {
+    val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    (ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+    val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+    gen.init(
+        KeyGenParameterSpec.Builder(
+            KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256).build(),
+    )
+    return gen.generateKey()
+}
+
+private fun encrypt(value: String?): String? {
+    if (value == null) return null
+    return runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val payload = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        ENC_PREFIX + Base64.encodeToString(payload, Base64.NO_WRAP)
+    }.getOrNull() // never fall back to plaintext: an unencryptable event stores null text
+}
+
+private fun decrypt(value: String?): String? {
+    if (value == null || !value.startsWith(ENC_PREFIX)) return value
+    return runCatching {
+        val payload = Base64.decode(value.removePrefix(ENC_PREFIX), Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, payload, 0, 12))
+        String(cipher.doFinal(payload, 12, payload.size - 12), Charsets.UTF_8)
+    }.getOrNull()
 }

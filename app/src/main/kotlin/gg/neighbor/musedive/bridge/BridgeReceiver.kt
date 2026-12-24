@@ -17,6 +17,11 @@ class BridgeReceiver : BroadcastReceiver() {
             bridge.setStopped(stopped)
         } else {
             context.getSharedPreferences("bridge", Context.MODE_PRIVATE).edit().putBoolean("stopped", stopped).commit()
+            if (stopped) {
+                // Stop must silence the microphone even when the bridge is not running.
+                context.getSharedPreferences("bridge", Context.MODE_PRIVATE).edit().putBoolean("wake_enabled", false).commit()
+                context.stopService(Intent(context, WakeWordService::class.java))
+            }
         }
     }
 

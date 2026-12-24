@@ -16,6 +16,16 @@ class RedactorTest {
         assertEquals("كود التحقق هو [redacted] لا تشاركه", Redactor.scrub("كود التحقق هو 4455 لا تشاركه"))
     }
 
+    @Test fun codesAreRemovedWhereverTheySit() {
+        listOf(
+            "123456 is your Google verification code", "G-482913 is your Google verification code.",
+            "Your WhatsApp code: 123-456", "Your verification code for Amazon is 482913",
+            "كود التفعيل 482913", "رمز التحقق الخاص بك هو 482913", "Use 482913 to verify your account",
+        ).forEach { assertFalse(it, Redactor.scrub(it)!!.contains(Regex("""\d{3}"""))) }
+        val (_, body) = Redactor.scrubNotification("com.x", "Verification", "482913")
+        assertEquals("[redacted]", body)
+    }
+
     @Test fun loginCodesAndPinsAreRemoved() {
         assertEquals("Your login code is [redacted]", Redactor.scrub("Your login code is 123456"))
         assertEquals("PIN: [redacted]", Redactor.scrub("PIN: 4829"))

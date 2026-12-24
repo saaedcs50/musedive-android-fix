@@ -29,6 +29,13 @@ object Redactor {
         """(?i)(password|passwd|كلمة السر|كلمة المرور|الباسورد)\s*(?:is|:|=|هي)?\s*(\S+)"""
     )
 
+    // Any message that talks about a code or a password loses every 4-10 digit run,
+    // wherever the digits sit ("123456 is your Google verification code", "G-482913").
+    private val secretCue = Regex(
+        """(?i)otp|code|passcode|password|passwd|\bpin\b|verif|one[- ]time|رمز|كود|تحقق|تفعيل|تأكيد|الرقم السري|كلمة السر|كلمة المرور|الباسورد"""
+    )
+    private val codeDigits = Regex("""(?<!\d)\d(?:[ -]?\d){3,9}(?!\d)""")
+
     private val financeHints = listOf(
         "bank", "wallet", "vodafone cash", "instapay", "fawry", "paymob", "aman", "masary",
         "qnb", "cib", "hsbc", "nbe", "banque", "orange cash", "etisalat cash", "we pay",
@@ -52,7 +59,11 @@ object Redactor {
         return financeHints.any { it in hay }
     }
 
-    fun scrub(text: String?): String? {
+    fun scrub(text: String?): String? = scrub(text, hasCue(text))
+
+    private fun hasCue(text: String?) = text != null && secretCue.containsMatchIn(text)
+
+    private fun scrub(text: String?, secret: Boolean): String? {
         if (text.isNullOrEmpty()) return text
         var out = text
         out = iban.replace(out, MARK)
@@ -64,11 +75,15 @@ object Redactor {
         out = otpAfter.replace(out) { m -> m.value.replace(m.groupValues[2], MARK) }
         out = otpBefore.replace(out) { m -> m.value.replace(m.groupValues[1], MARK) }
         out = password.replace(out) { m -> m.value.replace(m.groupValues[2], MARK) }
+        if (secret) out = codeDigits.replace(out, MARK)
         return out
     }
 
     /** Finance notifications keep app + scrubbed title only; the body never leaves the app. */
-    fun scrubNotification(packageName: String?, title: String?, body: String?): Pair<String?, String?> =
-        if (isFinance(packageName, title)) scrub(title) to "[finance notification: details omitted]"
-        else scrub(title) to scrub(body)
+    fun scrubNotification(packageName: String?, title: String?, body: String?): Pair<String?, String?> {
+        // The cue is often in the title and the code in the body.
+        val secret = hasCue(title) || hasCue(body)
+        return if (isFinance(packageName, title)) scrub(title, secret) to "[finance notification: details omitted]"
+        else scrub(title, secret) to scrub(body, secret)
+    }
 }

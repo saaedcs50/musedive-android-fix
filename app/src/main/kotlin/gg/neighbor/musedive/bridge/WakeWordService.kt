@@ -14,6 +14,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
@@ -31,7 +32,6 @@ import kotlin.concurrent.thread
 class WakeWordService : Service() {
     @Volatile private var running = false
     private var worker: Thread? = null
-    private var lastTrigger = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -113,25 +113,56 @@ class WakeWordService : Service() {
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
             maxOf(minBuf, 16000))
         if (record.state != AudioRecord.STATE_INITIALIZED) { fail("microphone unavailable (permission?)"); return }
-        record.startRecording()
-        getSharedPreferences("bridge", MODE_PRIVATE).edit()
-            .putString("wake_status", "listening")
-            .putBoolean("wake_listening", true).apply()
         val buffer = ShortArray(1600) // 0.1 s chunks
         val audio = getSystemService(AudioManager::class.java)
+        val prefs = getSharedPreferences("bridge", MODE_PRIVATE)
+        var listening = false
+        var yielding = false // after a trigger, while Muse has its conversation
+        var yieldedAt = 0L
             while (running) {
-                // Stay out of the way during calls.
-                if (audio.mode != AudioManager.MODE_NORMAL) { Thread.sleep(1000); continue }
+                if (yielding) {
+                    // Our recording is stopped, so any active one is someone else's. Muse's spoken
+                    // answer is playback, so wait for that too, but not forever (music).
+                    val waited = SystemClock.elapsedRealtime() - yieldedAt
+                    if (waited >= 8_000 && audio.activeRecordingConfigurations.isEmpty() &&
+                        (!audio.isMusicActive || waited >= 60_000)
+                    ) yielding = false
+                }
+                // Release the microphone during calls and Muse's turn, not just ignore it.
+                if (yielding || audio.mode != AudioManager.MODE_NORMAL) {
+                    if (listening) {
+                        record!!.stop(); listening = false
+                        // Fresh stream: audio heard before the pause must not trigger after it.
+                        stream!!.release(); stream = null
+                        stream = spotter.createStream()
+                        prefs.edit().putString("wake_status", "paused")
+                            .putBoolean("wake_listening", false).apply()
+                    }
+                    Thread.sleep(500); continue
+                }
+                if (!listening) {
+                    record!!.startRecording()
+                    if (record!!.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                        Thread.sleep(1000); continue
+                    }
+                    listening = true
+                    prefs.edit().putString("wake_status", "listening")
+                        .putBoolean("wake_listening", true).apply()
+                }
                 val n = record!!.read(buffer, 0, buffer.size)
-                if (n <= 0) continue
+                // A dead microphone returns errors immediately: spinning on it drains the battery.
+                if (n < 0) { fail("microphone read error $n"); break }
+                if (n == 0) { Thread.sleep(100); continue }
                 val samples = FloatArray(n) { buffer[it] / 32768f }
                 stream!!.acceptWaveform(samples, 16000)
-                while (spotter.isReady(stream)) {
-                    spotter.decode(stream)
-                    val result = spotter.getResult(stream)
-                    if (result.keyword.isNotEmpty()) {
-                        spotter.reset(stream)
+                while (spotter.isReady(stream!!)) {
+                    spotter.decode(stream!!)
+                    if (spotter.getResult(stream!!).keyword.isNotEmpty()) {
+                        spotter.reset(stream!!)
+                        yielding = true
+                        yieldedAt = SystemClock.elapsedRealtime()
                         onWake()
+                        break
                     }
                 }
             }
@@ -162,9 +193,6 @@ class WakeWordService : Service() {
     }
 
     private fun onWake() {
-        val now = System.currentTimeMillis()
-        if (now - lastTrigger < 30000) return
-        lastTrigger = now
         val assist = Intent(Intent.ACTION_ASSIST)
             .setPackage("com.facebook.aura")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

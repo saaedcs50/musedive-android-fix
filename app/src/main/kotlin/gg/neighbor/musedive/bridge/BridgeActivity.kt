@@ -105,6 +105,11 @@ class BridgeActivity : Activity() {
             setPadding(48, 160, 48, 48)
             listOf(url, key, save, refresh, halt, resume, wakeOn, wakeOff, contextButton, state).forEach { addView(it) }
         })
+        // The listener does not survive a reboot or a process kill; opening this screen restores it.
+        if (prefs.getBoolean("wake_enabled", false) && !prefs.getBoolean("stopped", false) &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) ContextCompat.startForegroundService(this, Intent(this, WakeWordService::class.java))
         show()
     }
 }

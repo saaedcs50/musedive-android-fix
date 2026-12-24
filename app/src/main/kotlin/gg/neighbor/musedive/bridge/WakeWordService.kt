@@ -8,126 +8,140 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
-import android.os.Bundle
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.KeywordSpotter
+import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import gg.neighbor.musedive.a11y.PilotAccessibilityService
-import gg.neighbor.musedive.core.wake.PhraseMatcher
+import kotlin.concurrent.thread
 
 /**
- * Hands-free wake phrase: listens on-device (offline recognizer preferred)
- * for the exact phrase the owner typed in Bridge settings, then opens the
- * default assistant (Muse). Nothing is recorded or sent anywhere; partial
- * results are matched locally and discarded.
+ * Hands-free wake phrase with sherpa-onnx keyword spotting: a ~5 MB model
+ * listens on-device for "YA LANA" / "HEY LANA" (assets/kws/keywords.txt).
+ * Audio never leaves the phone and is never recorded; samples are fed to
+ * the spotter and discarded. On trigger, Muse's assistant surface opens.
  */
-class WakeWordService : Service(), RecognitionListener {
-    private var recognizer: SpeechRecognizer? = null
-    private val handler = Handler(Looper.getMainLooper())
-    private var listening = false
+class WakeWordService : Service() {
+    @Volatile private var running = false
+    private var worker: Thread? = null
     private var lastTrigger = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prefs = getSharedPreferences("bridge", MODE_PRIVATE)
         if (intent?.action == ACTION_STOP) {
-            getSharedPreferences("bridge", MODE_PRIVATE).edit().putBoolean("wake_enabled", false).apply()
+            prefs.edit().putBoolean("wake_enabled", false).apply()
             stopSelf(); return START_NOT_STICKY
         }
-        val prefs = getSharedPreferences("bridge", MODE_PRIVATE)
         if (!prefs.getBoolean("wake_enabled", false) || prefs.getBoolean("stopped", false)) {
             stopSelf(); return START_NOT_STICKY
         }
-        val phrase = phrase(this)
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Wake phrase", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Wake phrase", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(
             this, 0, Intent(this, WakeWordService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
+            PendingIntent.FLAG_IMMUTABLE)
         val notification: Notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("بيسمع: «$phrase»")
-            .setContentText("قولها عشان تنده لانا. الصوت بيتحلل على الموبايل بس.")
+            .setContentTitle("بيسمع: «يا لانا»")
+            .setContentText("قولها عشان تنده لانا. السمع على الموبايل بس، من غير نت.")
             .addAction(Notification.Action.Builder(null, "إيقاف السمع", stop).build())
-            .setOngoing(true)
-            .build()
+            .setOngoing(true).build()
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else startForeground(NOTIF_ID, notification)
-        startListening()
+        if (!running) { running = true; worker = thread(name = "wake-kws") { listenLoop() } }
         return START_STICKY
     }
 
-    private fun startListening() {
-        if (listening) return
-        // Stay out of the way during calls / recordings.
-        val audio = getSystemService(AudioManager::class.java)
-        if (audio.mode != AudioManager.MODE_NORMAL) { handler.postDelayed({ startListening() }, 3000); return }
-        // Privacy rule: audio must not leave the phone. On-device only, no fallback.
-        if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+    private fun listenLoop() {
+        val dir = "kws"
+        val config = KeywordSpotterConfig(
+            featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+            modelConfig = OnlineModelConfig(
+                transducer = OnlineTransducerModelConfig(
+                    encoder = "$dir/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                    decoder = "$dir/decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+                    joiner = "$dir/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                ),
+                tokens = "$dir/tokens.txt",
+                numThreads = 1,
+                provider = "cpu",
+                modelingUnit = "bpe",
+                bpeVocab = "$dir/bpe.model",
+            ),
+            keywordsFile = "$dir/keywords.txt",
+            keywordsScore = 1.5f,
+            keywordsThreshold = 0.25f,
+        )
+        val spotter = try {
+            KeywordSpotter(assets, config)
+        } catch (e: Exception) {
             getSharedPreferences("bridge", MODE_PRIVATE).edit()
-                .putString("wake_status", "on-device recognition unavailable").apply()
+                .putString("wake_status", "kws init failed: ${e.message}").apply()
             stopSelf(); return
         }
-        if (recognizer == null) {
-            recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-                .also { it.setRecognitionListener(this) }
-        }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-        }
-        listening = true
-        recognizer?.startListening(intent)
-    }
-
-    private fun restart(delayMs: Long = 400) {
-        listening = false
-        handler.postDelayed({ startListening() }, delayMs)
-    }
-
-    private fun check(results: Bundle?) {
-        val texts = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
-        if (texts.any { PhraseMatcher.matches(it, phrase(this)) }) {
-            val now = System.currentTimeMillis()
-            if (now - lastTrigger < 30000) return
-            lastTrigger = now
-            listening = false
-            recognizer?.cancel()
-            handler.postDelayed({ startListening() }, 30000)
-            val assist = Intent(Intent.ACTION_ASSIST)
-                .setPackage("com.facebook.aura")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val launcher = PilotAccessibilityService.current ?: this
-            try { launcher.startActivity(assist) } catch (e: Exception) {
-                packageManager.getLaunchIntentForPackage("com.facebook.aura")
-                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    ?.let { runCatching { launcher.startActivity(it) } }
+        val stream = spotter.createStream()
+        val minBuf = AudioRecord.getMinBufferSize(
+            16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val record = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
+            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+            maxOf(minBuf, 16000))
+        if (record.state != AudioRecord.STATE_INITIALIZED) { stopSelf(); return }
+        record.startRecording()
+        val buffer = ShortArray(1600) // 0.1 s chunks
+        val audio = getSystemService(AudioManager::class.java)
+        try {
+            while (running) {
+                // Stay out of the way during calls.
+                if (audio.mode != AudioManager.MODE_NORMAL) { Thread.sleep(1000); continue }
+                val n = record.read(buffer, 0, buffer.size)
+                if (n <= 0) continue
+                val samples = FloatArray(n) { buffer[it] / 32768f }
+                stream.acceptWaveform(samples, 16000)
+                while (spotter.isReady(stream)) {
+                    spotter.decode(stream)
+                    val result = spotter.getResult(stream)
+                    if (result.keyword.isNotEmpty()) {
+                        spotter.reset(stream)
+                        onWake()
+                    }
+                }
             }
+        } finally {
+            record.stop(); record.release()
+            stream.release(); spotter.release()
         }
     }
 
-    override fun onPartialResults(partialResults: Bundle?) = check(partialResults)
-    override fun onResults(results: Bundle?) { check(results); restart() }
-    override fun onError(error: Int) = restart(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1500 else 600)
-    override fun onReadyForSpeech(params: Bundle?) {}
-    override fun onBeginningOfSpeech() {}
-    override fun onRmsChanged(rmsdB: Float) {}
-    override fun onBufferReceived(buffer: ByteArray?) {}
-    override fun onEndOfSpeech() {}
-    override fun onEvent(eventType: Int, params: Bundle?) {}
+    private fun onWake() {
+        val now = System.currentTimeMillis()
+        if (now - lastTrigger < 30000) return
+        lastTrigger = now
+        val assist = Intent(Intent.ACTION_ASSIST)
+            .setPackage("com.facebook.aura")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val launcher = PilotAccessibilityService.current ?: this
+        try { launcher.startActivity(assist) } catch (e: Exception) {
+            packageManager.getLaunchIntentForPackage("com.facebook.aura")
+                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ?.let { runCatching { launcher.startActivity(it) } }
+        }
+    }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-        recognizer?.destroy(); recognizer = null
+        running = false
+        worker?.join(2000)
         super.onDestroy()
     }
 
@@ -135,14 +149,5 @@ class WakeWordService : Service(), RecognitionListener {
         private const val CHANNEL = "wake-phrase"
         private const val NOTIF_ID = 4712
         const val ACTION_STOP = "gg.neighbor.musedive.WAKE_STOP"
-        fun phrase(context: Context): String =
-            context.getSharedPreferences("bridge", Context.MODE_PRIVATE)
-                .getString("wake_phrase", "يا لانا") ?: "يا لانا"
-        fun normalize(text: String): String = text.lowercase()
-            .replace(Regex("[ًٌٍَُِّْٰ]"), "")
-            .replace('إ', 'ا').replace('أ', 'ا').replace('آ', 'ا')
-            .replace('ى', 'ي').replace('ة', 'ه')
-            .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
-            .replace(Regex("\\s+"), " ").trim()
     }
 }

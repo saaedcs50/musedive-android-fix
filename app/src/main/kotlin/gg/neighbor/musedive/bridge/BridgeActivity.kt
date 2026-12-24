@@ -42,18 +42,13 @@ class BridgeActivity : Activity() {
             }
         }
         val halt = control("إيقاف", BridgeReceiver.STOP)
-        // Wake phrase: owner types the exact words to listen for.
-        val wakePhrase = EditText(this).apply {
-            hint = "كلمة النداء (مثال: يا لانا)"
-            setText(prefs.getString("wake_phrase", "يا لانا"))
-        }
         val wakeOn = Button(this).apply {
-            text = "تشغيل السمع لكلمة النداء"
+            text = "تشغيل السمع: يا لانا"
             setOnClickListener {
-                prefs.edit().putString("wake_phrase", wakePhrase.text.toString().trim()).putBoolean("wake_enabled", true).commit()
+                prefs.edit().putBoolean("wake_enabled", true).commit()
                 ContextCompat.startForegroundService(
                     this@BridgeActivity, Intent(this@BridgeActivity, WakeWordService::class.java))
-                state.text = "بيسمع دلوقتي: «" + wakePhrase.text.toString().trim() + "»"
+                state.text = "بيسمع دلوقتي: «يا لانا»"
             }
         }
         val wakeOff = Button(this).apply {
@@ -68,7 +63,7 @@ class BridgeActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 160, 48, 48)
-            listOf(url, key, save, refresh, halt, resume, wakePhrase, wakeOn, wakeOff, state).forEach { addView(it) }
+            listOf(url, key, save, refresh, halt, resume, wakeOn, wakeOff, state).forEach { addView(it) }
         })
         show()
     }

@@ -7,6 +7,13 @@ import gg.neighbor.musedive.a11y.PilotAccessibilityService
 
 class BridgeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == WAKE_OFF) {
+            context.getSharedPreferences("bridge", Context.MODE_PRIVATE).edit()
+                .putBoolean("wake_enabled", false).commit()
+            context.stopService(Intent(context, WakeWordService::class.java))
+            WakeDiag.stage(context, "WAKE_OFF received")
+            return
+        }
         if (intent.action == WAKE) {
             // Wake phrase heard in the isolated :wake process; launch Muse here,
             // from the accessibility service when it is running.
@@ -43,5 +50,6 @@ class BridgeReceiver : BroadcastReceiver() {
         const val STOP = "gg.neighbor.musedive.bridge.STOP"
         const val RESUME = "gg.neighbor.musedive.bridge.RESUME"
         const val WAKE = "gg.neighbor.musedive.bridge.WAKE"
+        const val WAKE_OFF = "gg.neighbor.musedive.bridge.WAKE_OFF"
     }
 }

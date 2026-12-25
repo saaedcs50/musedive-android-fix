@@ -28,7 +28,8 @@ class BridgeActivity : Activity() {
                 else -> "\nالسمع واقف."
             }
             state.text = "Status: " + prefs.getString("status", "not configured") +
-                if (stopped) "\nمتوقف: Muse مش هيقدر يتحكم. اضغط استئناف" else "" + wake
+                (if (stopped) "\nمتوقف: Muse مش هيقدر يتحكم. اضغط استئناف" else "") + wake +
+                "\n" + WakeDiag.summary(this@BridgeActivity)
         }
         val save = Button(this).apply {
             text = "Save and connect"
@@ -78,6 +79,7 @@ class BridgeActivity : Activity() {
                     state.text = "اسمح بالميكروفون الأول، وبعدين دوس تشغيل السمع تاني."
                     return@setOnClickListener
                 }
+                WakeDiag.reset(this@BridgeActivity)
                 prefs.edit().putBoolean("wake_enabled", true)
                     .putString("wake_status", "starting").commit()
                 // The wake service runs in its own process; even a native crash there
@@ -98,6 +100,20 @@ class BridgeActivity : Activity() {
             }
         }
         val resume = control("استئناف", BridgeReceiver.RESUME)
+        val diagnose = Button(this).apply {
+            text = "تشخيص السمع (نسخ تقرير)"
+            setOnClickListener {
+                Thread {
+                    val report = WakeDiag.report(this@BridgeActivity)
+                    runOnUiThread {
+                        val cm = getSystemService(android.content.ClipboardManager::class.java)
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("wake-diag", report))
+                        state.text = "اتنسخ تقرير التشخيص. الصقه في الشات.\n" +
+                            WakeDiag.summary(this@BridgeActivity)
+                    }
+                }.start()
+            }
+        }
         val contextButton = Button(this).apply {
             text = "مراقبة السياق (Context Collector)"
             setOnClickListener {
@@ -107,7 +123,7 @@ class BridgeActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 160, 48, 48)
-            listOf(url, key, save, refresh, halt, resume, wakeOn, wakeOff, contextButton, state).forEach { addView(it) }
+            listOf(url, key, save, refresh, halt, resume, wakeOn, wakeOff, diagnose, contextButton, state).forEach { addView(it) }
         })
         // The listener does not survive a reboot or a process kill; opening this screen restores it.
         // It runs in the isolated :wake process and this call is guarded, so a wake

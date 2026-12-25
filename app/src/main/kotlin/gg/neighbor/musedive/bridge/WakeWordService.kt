@@ -35,6 +35,7 @@ class WakeWordService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        WakeDiag.stage(this, "service onStartCommand action=${intent?.action}")
         // startForeground first, always: a foreground service that stops
         // without calling it crashes the whole app (and the bridge with it).
         val nm = getSystemService(NotificationManager::class.java)
@@ -61,19 +62,25 @@ class WakeWordService : Service() {
         if (!prefs.getBoolean("wake_enabled", false) || prefs.getBoolean("stopped", false)) {
             stopSelf(); return START_NOT_STICKY
         }
+        WakeDiag.stage(this, "permission check")
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
+            WakeDiag.stage(this, "FAILED: microphone permission not granted")
             fail("microphone permission not granted")
             return START_NOT_STICKY
         }
-        if (!running) { running = true; worker = thread(name = "wake-kws") { listenLoop() } }
+        if (!running) {
+            WakeDiag.stage(this, "starting worker thread")
+            running = true; worker = thread(name = "wake-kws") { listenLoop() }
+        } else WakeDiag.stage(this, "already running")
         // Not sticky: a restart from the background gets no microphone on
         // Android 11+ and would show "listening" while hearing silence.
         return START_NOT_STICKY
     }
 
     private fun listenLoop() {
+        WakeDiag.stage(this, "worker thread entered")
         val dir = "kws"
         val config = KeywordSpotterConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
@@ -87,37 +94,56 @@ class WakeWordService : Service() {
                 numThreads = 1,
                 provider = "cpu",
                 modelingUnit = "bpe",
-                bpeVocab = "$dir/bpe.model",
+                // NOT bpe.model: native bpeVocab expects the two-column text
+                // vocab (token + log prob) and is only used for hotwords.
+                // Feeding it the binary SentencePiece model crashed init.
+                // keywords.txt is already BPE-tokenized, so leave it empty.
+                bpeVocab = "",
             ),
             keywordsFile = "$dir/keywords.txt",
             keywordsScore = 1.5f,
             keywordsThreshold = 0.25f,
         )
+        WakeDiag.stage(this, "creating KeywordSpotter (native lib load + model init): " +
+            "encoder=${config.modelConfig.transducer.encoder} tokens=${config.modelConfig.tokens} " +
+            "bpe=${config.modelConfig.bpeVocab} keywords=${config.keywordsFile} " +
+            "score=${config.keywordsScore} threshold=${config.keywordsThreshold}")
         val spotter = try {
             KeywordSpotter(assets, config)
         } catch (e: Throwable) {
             // Native init failures (UnsatisfiedLinkError etc.) must not kill the app:
             // stay foreground with a visible error instead of dying silently.
+            WakeDiag.stage(this, "FAILED KeywordSpotter: ${e.javaClass.name}: ${e.message}")
             fail("kws init failed: ${e.javaClass.simpleName}: ${e.message}")
             return
         }
+        WakeDiag.stage(this, "KeywordSpotter created OK")
         var stream: com.k2fsa.sherpa.onnx.OnlineStream? = null
         var record: AudioRecord? = null
         try {
+        WakeDiag.stage(this, "creating stream")
         stream = spotter.createStream()
+        WakeDiag.stage(this, "stream created; AudioRecord init")
         val minBuf = AudioRecord.getMinBufferSize(
             16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         record = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
             maxOf(minBuf, 16000))
-        if (record.state != AudioRecord.STATE_INITIALIZED) { fail("microphone unavailable (permission?)"); return }
+        WakeDiag.stage(this, "AudioRecord state=${record.state} minBuf=$minBuf")
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            WakeDiag.stage(this, "FAILED: AudioRecord not initialized")
+            fail("microphone unavailable (permission?)"); return
+        }
         val buffer = ShortArray(1600) // 0.1 s chunks
         val audio = getSystemService(AudioManager::class.java)
         val prefs = getSharedPreferences("bridge", MODE_PRIVATE)
         var listening = false
         var yielding = false // after a trigger, while Muse has its conversation
         var yieldedAt = 0L
+        var firstReadDone = false
+        var firstDecodeDone = false
+        var lastHeartbeat = 0L
             while (running) {
                 if (yielding) {
                     // Our recording is stopped, so any active one is someone else's. Muse's spoken
@@ -145,18 +171,28 @@ class WakeWordService : Service() {
                         Thread.sleep(1000); continue
                     }
                     listening = true
+                    WakeDiag.stage(this, "recording started; entering read/decode loop")
                     prefs.edit().putString("wake_status", "listening")
                         .putBoolean("wake_listening", true).apply()
                 }
                 val n = record!!.read(buffer, 0, buffer.size)
+                if (!firstReadDone) { firstReadDone = true; WakeDiag.stage(this, "first read n=$n") }
                 // A dead microphone returns errors immediately: spinning on it drains the battery.
                 if (n < 0) { fail("microphone read error $n"); break }
                 if (n == 0) { Thread.sleep(100); continue }
                 val samples = FloatArray(n) { buffer[it] / 32768f }
                 stream!!.acceptWaveform(samples, 16000)
+                val nowMs = SystemClock.elapsedRealtime()
+                if (nowMs - lastHeartbeat >= 3000) {
+                    lastHeartbeat = nowMs
+                    WakeDiag.stage(this, "heartbeat: loop running")
+                }
                 while (spotter.isReady(stream!!)) {
                     spotter.decode(stream!!)
-                    if (spotter.getResult(stream!!).keyword.isNotEmpty()) {
+                    if (!firstDecodeDone) { firstDecodeDone = true; WakeDiag.stage(this, "first decode OK") }
+                    val kw = spotter.getResult(stream!!).keyword
+                    if (kw.isNotEmpty()) {
+                        WakeDiag.stage(this, "KEYWORD detected: $kw")
                         spotter.reset(stream!!)
                         yielding = true
                         yieldedAt = SystemClock.elapsedRealtime()
@@ -166,6 +202,7 @@ class WakeWordService : Service() {
                 }
             }
         } catch (e: Throwable) {
+            WakeDiag.stage(this, "FAILED loop: ${e.javaClass.name}: ${e.message}")
             fail("kws failed: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
             running = false
@@ -177,6 +214,7 @@ class WakeWordService : Service() {
 
     /** Visible failure: persist status, update the ongoing notification, stop cleanly. */
     private fun fail(reason: String) {
+        WakeDiag.stage(this, "fail(): $reason")
         running = false
         getSharedPreferences("bridge", MODE_PRIVATE).edit()
             .putString("wake_status", reason)
@@ -199,6 +237,7 @@ class WakeWordService : Service() {
     }
 
     override fun onDestroy() {
+        WakeDiag.stage(this, "service onDestroy")
         running = false
         getSharedPreferences("bridge", MODE_PRIVATE).edit()
             .putBoolean("wake_listening", false).apply()

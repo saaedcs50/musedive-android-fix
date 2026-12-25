@@ -7,6 +7,20 @@ import gg.neighbor.musedive.a11y.PilotAccessibilityService
 
 class BridgeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == WAKE) {
+            // Wake phrase heard in the isolated :wake process; launch Muse here,
+            // from the accessibility service when it is running.
+            val launcher: Context = PilotAccessibilityService.current ?: context
+            val assist = Intent(Intent.ACTION_ASSIST)
+                .setPackage("com.facebook.aura")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try { launcher.startActivity(assist) } catch (e: Exception) {
+                context.packageManager.getLaunchIntentForPackage("com.facebook.aura")
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ?.let { runCatching { launcher.startActivity(it) } }
+            }
+            return
+        }
         val stopped = when (intent.action) {
             STOP -> true
             RESUME -> false
@@ -28,5 +42,6 @@ class BridgeReceiver : BroadcastReceiver() {
     companion object {
         const val STOP = "gg.neighbor.musedive.bridge.STOP"
         const val RESUME = "gg.neighbor.musedive.bridge.RESUME"
+        const val WAKE = "gg.neighbor.musedive.bridge.WAKE"
     }
 }

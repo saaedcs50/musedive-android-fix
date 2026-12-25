@@ -138,9 +138,11 @@
             android:name=".bridge.BridgeActivity"
             android:label="MuseDive Bridge"
             android:exported="false" />
+        <!-- Own process: a native sherpa-onnx crash must never kill the app/Bridge screen. -->
         <service
             android:name=".bridge.WakeWordService"
             android:exported="false"
+            android:process=":wake"
             android:foregroundServiceType="microphone" />
         <receiver
             android:name=".bridge.BridgeReceiver"

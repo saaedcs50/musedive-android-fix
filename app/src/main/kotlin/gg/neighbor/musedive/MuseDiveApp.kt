@@ -21,7 +21,11 @@ class MuseDiveApp : Application() {
         super.onCreate()
         Notifications.createChannels(this)
         // Arm the hourly Context Collector tick (snapshots + batch upload).
-        gg.neighbor.musedive.context.ContextCollector.schedule(this)
+        // Main process only: the isolated :wake process must not touch WorkManager.
+        val process = if (android.os.Build.VERSION.SDK_INT >= 28) getProcessName() else packageName
+        if (process == packageName) {
+            gg.neighbor.musedive.context.ContextCollector.schedule(this)
+        }
     }
 }
 

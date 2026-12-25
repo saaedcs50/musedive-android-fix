@@ -17,7 +17,7 @@ class BridgeActivity : Activity() {
         val key = EditText(this).apply {
             hint = "PHONE_KEY"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setText(SecureKeyStore.read(this@BridgeActivity))
+            setText(runCatching { SecureKeyStore.read(this@BridgeActivity) }.getOrDefault(""))
         }
         val state = TextView(this)
         fun show(stopped: Boolean = prefs.getBoolean("stopped", false)) {
@@ -45,7 +45,7 @@ class BridgeActivity : Activity() {
                 show()
                 // Ask the Worker itself (PHONE_KEY route), not only local state.
                 val base = url.text.toString().trim().trimEnd('/')
-                val k = SecureKeyStore.read(this@BridgeActivity)
+                val k = runCatching { SecureKeyStore.read(this@BridgeActivity) }.getOrDefault("")
                 if (base.startsWith("https://") && k.isNotEmpty()) {
                     Thread {
                         val text = runCatching {
@@ -80,9 +80,13 @@ class BridgeActivity : Activity() {
                 }
                 prefs.edit().putBoolean("wake_enabled", true)
                     .putString("wake_status", "starting").commit()
-                ContextCompat.startForegroundService(
-                    this@BridgeActivity, Intent(this@BridgeActivity, WakeWordService::class.java))
-                state.text = "بيشغّل السمع… دوس Refresh بعد ثواني للتأكد."
+                // The wake service runs in its own process; even a native crash there
+                // must leave this screen open with the error visible.
+                runCatching {
+                    ContextCompat.startForegroundService(
+                        this@BridgeActivity, Intent(this@BridgeActivity, WakeWordService::class.java))
+                    state.text = "بيشغّل السمع… دوس Refresh بعد ثواني للتأكد."
+                }.onFailure { state.text = "السمع مشتغلش: ${it.javaClass.simpleName}: ${it.message}" }
             }
         }
         val wakeOff = Button(this).apply {
@@ -106,10 +110,16 @@ class BridgeActivity : Activity() {
             listOf(url, key, save, refresh, halt, resume, wakeOn, wakeOff, contextButton, state).forEach { addView(it) }
         })
         // The listener does not survive a reboot or a process kill; opening this screen restores it.
+        // It runs in the isolated :wake process and this call is guarded, so a wake
+        // failure can never close the Bridge screen (the test17 regression).
         if (prefs.getBoolean("wake_enabled", false) && !prefs.getBoolean("stopped", false) &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) ContextCompat.startForegroundService(this, Intent(this, WakeWordService::class.java))
+        ) runCatching {
+            ContextCompat.startForegroundService(this, Intent(this, WakeWordService::class.java))
+        }.onFailure {
+            prefs.edit().putString("wake_status", "start failed: ${it.javaClass.simpleName}").apply()
+        }
         show()
     }
 }

@@ -20,7 +20,6 @@ import com.k2fsa.sherpa.onnx.KeywordSpotter
 import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
-import gg.neighbor.musedive.a11y.PilotAccessibilityService
 import kotlin.concurrent.thread
 
 /**
@@ -193,15 +192,10 @@ class WakeWordService : Service() {
     }
 
     private fun onWake() {
-        val assist = Intent(Intent.ACTION_ASSIST)
-            .setPackage("com.facebook.aura")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val launcher = PilotAccessibilityService.current ?: this
-        try { launcher.startActivity(assist) } catch (e: Exception) {
-            packageManager.getLaunchIntentForPackage("com.facebook.aura")
-                ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                ?.let { runCatching { launcher.startActivity(it) } }
-        }
+        // This service runs in the isolated :wake process, where the accessibility
+        // service instance does not exist. Hand the trigger to the main process,
+        // which launches Muse from the accessibility service.
+        sendBroadcast(Intent(this, BridgeReceiver::class.java).setAction(BridgeReceiver.WAKE))
     }
 
     override fun onDestroy() {

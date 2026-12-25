@@ -58,6 +58,11 @@ android {
         aidl = true
     }
 
+    androidResources {
+        // sherpa-onnx loads model assets natively; keep them uncompressed in the APK.
+        noCompress += listOf("onnx", "model")
+    }
+
     testOptions {
         // Robolectric screenshot tests need the merged resources.
         unitTests.isIncludeAndroidResources = true

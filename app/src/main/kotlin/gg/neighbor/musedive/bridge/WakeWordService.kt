@@ -93,7 +93,13 @@ class WakeWordService : Service() {
                 tokens = "$dir/tokens.txt",
                 numThreads = 1,
                 provider = "cpu",
-                modelingUnit = "bpe",
+                // The library's own getKwsModelConfig() sets modelType=
+                // "zipformer2" for this gigaspeech KWS model and leaves
+                // modelingUnit empty. We omitted modelType: init succeeded
+                // but the loop died in the first decode cycle on device
+                // (test19 log: one heartbeat, then silence, no onDestroy).
+                modelType = "zipformer2",
+                modelingUnit = "",
                 // NOT bpe.model: native bpeVocab expects the two-column text
                 // vocab (token + log prob) and is only used for hotwords.
                 // Feeding it the binary SentencePiece model crashed init.
@@ -106,7 +112,8 @@ class WakeWordService : Service() {
         )
         WakeDiag.stage(this, "creating KeywordSpotter (native lib load + model init): " +
             "encoder=${config.modelConfig.transducer.encoder} tokens=${config.modelConfig.tokens} " +
-            "bpe=${config.modelConfig.bpeVocab} keywords=${config.keywordsFile} " +
+            "bpe=${config.modelConfig.bpeVocab} modelType=${config.modelConfig.modelType} " +
+            "keywords=${config.keywordsFile} " +
             "score=${config.keywordsScore} threshold=${config.keywordsThreshold}")
         val spotter = try {
             KeywordSpotter(assets, config)
@@ -144,6 +151,9 @@ class WakeWordService : Service() {
         var firstReadDone = false
         var firstDecodeDone = false
         var lastHeartbeat = 0L
+        var iteration = 0L
+        var decodeCount = 0L
+        var restarts = 0
             while (running) {
                 if (yielding) {
                     // Our recording is stopped, so any active one is someone else's. Muse's spoken
@@ -175,22 +185,40 @@ class WakeWordService : Service() {
                     prefs.edit().putString("wake_status", "listening")
                         .putBoolean("wake_listening", true).apply()
                 }
+                iteration++
+                val trace = iteration <= 10
+                try {
                 val n = record!!.read(buffer, 0, buffer.size)
                 if (!firstReadDone) { firstReadDone = true; WakeDiag.stage(this, "first read n=$n") }
                 // A dead microphone returns errors immediately: spinning on it drains the battery.
                 if (n < 0) { fail("microphone read error $n"); break }
                 if (n == 0) { Thread.sleep(100); continue }
                 val samples = FloatArray(n) { buffer[it] / 32768f }
+                if (trace) WakeDiag.stage(this, "iter $iteration: before acceptWaveform n=$n")
                 stream!!.acceptWaveform(samples, 16000)
+                if (trace) WakeDiag.stage(this, "iter $iteration: after acceptWaveform")
                 val nowMs = SystemClock.elapsedRealtime()
                 if (nowMs - lastHeartbeat >= 3000) {
                     lastHeartbeat = nowMs
-                    WakeDiag.stage(this, "heartbeat: loop running")
+                    WakeDiag.stage(this, "heartbeat: iter=$iteration decodes=$decodeCount " +
+                        "lastRead=$n recordingState=${record!!.recordingState}")
                 }
-                while (spotter.isReady(stream!!)) {
+                var guard = 0
+                while (true) {
+                    val ready = spotter.isReady(stream!!)
+                    if (trace) WakeDiag.stage(this, "iter $iteration: isReady=$ready")
+                    if (!ready) break
+                    if (++guard > 100) {
+                        // isReady stuck true: never spin silently forever.
+                        WakeDiag.stage(this, "FAILED: isReady stuck true at iter $iteration")
+                        fail("kws decode stuck (isReady never false)"); return
+                    }
+                    if (trace) WakeDiag.stage(this, "iter $iteration: before decode #$guard")
                     spotter.decode(stream!!)
+                    decodeCount++
                     if (!firstDecodeDone) { firstDecodeDone = true; WakeDiag.stage(this, "first decode OK") }
                     val kw = spotter.getResult(stream!!).keyword
+                    if (trace) WakeDiag.stage(this, "iter $iteration: after decode, keyword='$kw'")
                     if (kw.isNotEmpty()) {
                         WakeDiag.stage(this, "KEYWORD detected: $kw")
                         spotter.reset(stream!!)
@@ -199,6 +227,15 @@ class WakeWordService : Service() {
                         onWake()
                         break
                     }
+                }
+                } catch (e: Throwable) {
+                    // One stream restart, then a visible failure — never silent death.
+                    WakeDiag.stage(this, "FAILED iter $iteration: ${e.javaClass.name}: ${e.message} (restarts=$restarts)")
+                    if (restarts >= 1) { fail("kws loop failed: ${e.javaClass.simpleName}: ${e.message}"); break }
+                    restarts++
+                    runCatching { stream?.release() }
+                    stream = spotter.createStream()
+                    WakeDiag.stage(this, "stream restarted after failure")
                 }
             }
         } catch (e: Throwable) {

@@ -5,7 +5,7 @@ import org.junit.Test
 import org.junit.Assert.assertTrue
 
 /**
- * The wake service loads native sherpa-onnx code; a native crash there killed the
+ * The wake service loads native ONNX Runtime code; a native crash there killed the
  * whole app and closed the Bridge screen (test17). It must stay in its own process.
  */
 class WakeIsolationTest {

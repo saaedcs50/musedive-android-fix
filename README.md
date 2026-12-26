@@ -16,6 +16,15 @@ This independent community project requires your own Muse. No ESP32 board is nee
 
 **Privacy.** When requested, screen content, screenshots and voice input can be sent to your Muse on Meta's servers. The latest uploaded screen image stays in your Muse until replaced. Exclude sensitive apps in Details. Pause in the notification or disable MuseDive in Android accessibility settings to stop control. Keep pairing files and SDK tokens private.
 
+**Wake phrase («يا لانا»).** This fork listens on-device with a custom
+[openWakeWord](https://github.com/dscripka/openWakeWord) classifier trained
+for the phrase "ya lana" (`app/src/main/assets/wake/ya_lana.onnx`, our model,
+trained on synthetic Arabic/English voices). The openWakeWord code is
+Apache-2.0; its pretrained front-end models (`melspectrogram.onnx`,
+`embedding_model.onnx`) are CC BY-NC-SA 4.0, so this build is for personal,
+non-commercial use. Audio is processed on the phone only and never recorded
+or sent anywhere.
+
 ## Build from source
 
 For the animated avatar, install Android NDK 27.2.12479018 and see [avatar](avatar/README.md). The debug APK and the published APK have different signing keys. Switching between them requires a fresh install and pairing.

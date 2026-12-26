@@ -15,6 +15,11 @@ android {
         versionCode = 103
         versionName = "0.1.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // ONNX Runtime ships every ABI; the wake service only ever ran on
+        // arm64 on the target phone, so ship just that.
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     signingConfigs {
@@ -59,9 +64,10 @@ android {
     }
 
     androidResources {
-        // sherpa-onnx loads model assets natively; keep them uncompressed in the APK.
-        noCompress += listOf("onnx", "model")
+        // Wake-word ONNX models are read from assets at startup; keep them uncompressed.
+        noCompress += listOf("onnx")
     }
+
 
     testOptions {
         // Robolectric screenshot tests need the merged resources.
@@ -75,7 +81,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
-    implementation(files("libs/sherpa-onnx.aar"))
+    // ONNX Runtime 1.23.2 AAR, trimmed to arm64-v8a (Gradle cannot fetch it
+    // through this environment's proxy; same approach as the old wake AAR).
+    implementation(files("libs/onnxruntime-android.aar"))
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation(platform(libs.androidx.compose.bom))

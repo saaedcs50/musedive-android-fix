@@ -109,6 +109,28 @@ class BridgeActivity : Activity() {
                 text = label()
             }
         }
+        // Wake sensitivity: threshold file the :wake process re-reads every
+        // few seconds (prefs are per-process cached, a file is not).
+        val wakeThreshold = Button(this).apply {
+            fun current() = runCatching {
+                java.io.File(filesDir, "wake-threshold.txt").readText().trim().toFloat()
+            }.getOrDefault(0.5f)
+            fun label() = "حساسية السمع: " + when {
+                current() <= 0.35f -> "عالية (تلقط أسرع، فتح غلط أكتر)"
+                current() >= 0.65f -> "منخفضة (فتح غلط أقل)"
+                else -> "متوسطة"
+            }
+            text = label()
+            setOnClickListener {
+                val next = when {
+                    current() <= 0.35f -> 0.5f
+                    current() >= 0.65f -> 0.3f
+                    else -> 0.7f
+                }
+                runCatching { java.io.File(filesDir, "wake-threshold.txt").writeText(next.toString()) }
+                text = label()
+            }
+        }
         val wakeOff = Button(this).apply {
             text = "إيقاف السمع"
             setOnClickListener {
@@ -142,7 +164,7 @@ class BridgeActivity : Activity() {
             addView(LinearLayout(this@BridgeActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(48, 160, 48, 48)
-                listOf(url, key, save, refresh, halt, resume, wakeOn, wakeAction, wakeOff, diagnose, contextButton, state).forEach { addView(it) }
+                listOf(url, key, save, refresh, halt, resume, wakeOn, wakeAction, wakeThreshold, wakeOff, diagnose, contextButton, state).forEach { addView(it) }
             })
         })
         // The listener does not survive a reboot or a process kill; opening this screen restores it.

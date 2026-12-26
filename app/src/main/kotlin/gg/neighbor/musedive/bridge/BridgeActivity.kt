@@ -21,12 +21,7 @@ class BridgeActivity : Activity() {
         }
         val state = TextView(this)
         fun show(stopped: Boolean = prefs.getBoolean("stopped", false)) {
-            val wake = when {
-                prefs.getBoolean("wake_listening", false) -> "\nبيسمع دلوقتي: «يا لانا»"
-                prefs.getBoolean("wake_enabled", false) ->
-                    "\nالسمع مش شغال: " + prefs.getString("wake_status", "unknown")
-                else -> "\nالسمع واقف."
-            }
+            val wake = if (prefs.getBoolean("wake_enabled", false)) "\nالسمع متفعّل." else "\nالسمع واقف."
             state.text = "Status: " + prefs.getString("status", "not configured") +
                 (if (stopped) "\nمتوقف: Muse مش هيقدر يتحكم. اضغط استئناف" else "") + wake +
                 "\n" + WakeDiag.summary(this@BridgeActivity)
@@ -77,6 +72,10 @@ class BridgeActivity : Activity() {
                 ) {
                     requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 4714)
                     state.text = "اسمح بالميكروفون الأول، وبعدين دوس تشغيل السمع تاني."
+                    return@setOnClickListener
+                }
+                if (prefs.getBoolean("stopped", false)) {
+                    state.text = "دوس استئناف الأول."
                     return@setOnClickListener
                 }
                 WakeDiag.reset(this@BridgeActivity)

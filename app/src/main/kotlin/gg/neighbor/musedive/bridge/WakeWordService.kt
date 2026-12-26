@@ -53,13 +53,12 @@ class WakeWordService : Service() {
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else startForeground(NOTIF_ID, notification)
-        val prefs = getSharedPreferences("bridge", MODE_PRIVATE)
+        // This :wake process never touches the "bridge" preferences: its cached copy goes stale,
+        // and writing it back could undo the owner's Stop. Callers start the service only while
+        // enabled and not stopped, and Stop uses stopService.
         if (intent?.action == ACTION_STOP) {
-            prefs.edit().putBoolean("wake_enabled", false).apply()
+            sendBroadcast(Intent(this, BridgeReceiver::class.java).setAction(BridgeReceiver.WAKE_OFF))
             running = false
-            stopSelf(); return START_NOT_STICKY
-        }
-        if (!prefs.getBoolean("wake_enabled", false) || prefs.getBoolean("stopped", false)) {
             stopSelf(); return START_NOT_STICKY
         }
         WakeDiag.stage(this, "permission check")
@@ -144,7 +143,6 @@ class WakeWordService : Service() {
         }
         val buffer = ShortArray(1600) // 0.1 s chunks
         val audio = getSystemService(AudioManager::class.java)
-        val prefs = getSharedPreferences("bridge", MODE_PRIVATE)
         var listening = false
         var yielding = false // after a trigger, while Muse has its conversation
         var yieldedAt = 0L
@@ -170,8 +168,7 @@ class WakeWordService : Service() {
                         // Fresh stream: audio heard before the pause must not trigger after it.
                         stream!!.release(); stream = null
                         stream = spotter.createStream()
-                        prefs.edit().putString("wake_status", "paused")
-                            .putBoolean("wake_listening", false).apply()
+                        WakeDiag.stage(this, "paused")
                     }
                     Thread.sleep(500); continue
                 }
@@ -182,8 +179,6 @@ class WakeWordService : Service() {
                     }
                     listening = true
                     WakeDiag.stage(this, "recording started; entering read/decode loop")
-                    prefs.edit().putString("wake_status", "listening")
-                        .putBoolean("wake_listening", true).apply()
                 }
                 iteration++
                 val trace = iteration <= 10
@@ -253,9 +248,6 @@ class WakeWordService : Service() {
     private fun fail(reason: String) {
         WakeDiag.stage(this, "fail(): $reason")
         running = false
-        getSharedPreferences("bridge", MODE_PRIVATE).edit()
-            .putString("wake_status", reason)
-            .putBoolean("wake_listening", false).apply()
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIF_ID, Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -276,8 +268,6 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         WakeDiag.stage(this, "service onDestroy")
         running = false
-        getSharedPreferences("bridge", MODE_PRIVATE).edit()
-            .putBoolean("wake_listening", false).apply()
         super.onDestroy()
     }
 

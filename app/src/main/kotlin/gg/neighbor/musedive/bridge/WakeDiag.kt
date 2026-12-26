@@ -45,7 +45,29 @@ object WakeDiag {
             appendLine("mic_permission=${context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED}")
             appendLine("--- wake.log (${lines.size} lines) ---")
             lines.forEach { appendLine(it) }
+            appendExits(context)
         }
+    }
+
+    /** Why Android says the :wake process ended; a native crash carries its abort message. */
+    private fun StringBuilder.appendExits(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return
+        appendLine("--- :wake process exits ---")
+        runCatching {
+            context.getSystemService(android.app.ActivityManager::class.java)
+                .getHistoricalProcessExitReasons(context.packageName, 0, 20)
+                .filter { it.processName.endsWith(":wake") }.take(2)
+                .forEach { exit ->
+                    appendLine("${exit.timestamp} reason=${exit.reason} status=${exit.status} ${exit.description}")
+                    if (android.os.Build.VERSION.SDK_INT >= 31 &&
+                        exit.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE
+                    ) exit.traceInputStream?.use { input ->
+                        // A binary tombstone: the readable runs hold the abort message and frames.
+                        Regex("[ -~]{8,}").findAll(String(input.readBytes(), Charsets.ISO_8859_1))
+                            .take(60).forEach { appendLine(it.value) }
+                    }
+                }
+        }.onFailure { appendLine("unavailable: $it") }
     }
 
     /** Start a fresh diagnostic run (called when listening is switched on). */

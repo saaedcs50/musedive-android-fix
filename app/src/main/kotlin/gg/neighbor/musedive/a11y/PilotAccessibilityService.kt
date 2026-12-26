@@ -48,13 +48,35 @@ class PilotAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         lastEventMs = SystemClock.uptimeMillis()
-        if (current === this && event != null) recordForeground(event)
+        if (current === this && event != null) {
+            trackWakeForeground(event)
+            recordForeground(event)
+        }
         if (current !== this || event == null || !PaymentStop.matches(event.eventType, event.packageName)) return
         // Preserve shouldRun so the owner can restart the link by re-enabling accessibility.
         disableSelf()
         clear()
         stopService(Intent(this, MuseLinkService::class.java))
         runCatching { PaymentStop.remind(this) }
+    }
+
+    private var lastWakeForegroundPkg: String? = null
+
+    /**
+     * Wake service pause signal: the unthrottled foreground package, written
+     * to a file the isolated :wake process can read. While Muse itself is in
+     * the foreground the owner is talking to it, and the wake listener must
+     * release the microphone instead of re-triggering on his own words
+     * (test22: saying the name while dictating reopened Muse and killed the
+     * recording). Package name only; systemui is ignored so shade/keyboard
+     * flicker does not flap the pause.
+     */
+    private fun trackWakeForeground(event: AccessibilityEvent) {
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg == "com.android.systemui" || pkg == lastWakeForegroundPkg) return
+        lastWakeForegroundPkg = pkg
+        gg.neighbor.musedive.bridge.WakeForeground.write(this, pkg)
     }
 
     private var lastForegroundPkg: String? = null
@@ -88,6 +110,44 @@ class PilotAccessibilityService : AccessibilityService() {
         )
     }
 
+    /**
+     * Best-effort tap on a Muse UI button by label, for the wake action:
+     * ACTION_ASSIST opens Muse's assistant surface but does not guarantee it
+     * is listening or in a call, and there is no public intent for either.
+     * Only acts while Muse is the active window; exact label matches win
+     * over substring matches. Returns the matched label, or null.
+     */
+    fun tapMuseButton(labels: List<String>): String? {
+        val root = rootInActiveWindow ?: return null
+        if (root.packageName?.toString() != gg.neighbor.musedive.bridge.WakeForeground.MUSE_PACKAGE) return null
+        val nodes = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+        fun collect(node: android.view.accessibility.AccessibilityNodeInfo?) {
+            if (node == null) return
+            nodes.add(node)
+            for (i in 0 until node.childCount) collect(node.getChild(i))
+        }
+        collect(root)
+        fun nodeLabel(node: android.view.accessibility.AccessibilityNodeInfo): String =
+            listOfNotNull(node.text?.toString(), node.contentDescription?.toString())
+                .joinToString(" ").trim()
+        for (exact in listOf(true, false)) {
+            for (label in labels) {
+                for (node in nodes) {
+                    val text = nodeLabel(node)
+                    val hit = if (exact) text.equals(label, ignoreCase = true)
+                        else text.contains(label, ignoreCase = true)
+                    if (!hit) continue
+                    var target: android.view.accessibility.AccessibilityNodeInfo? = node
+                    while (target != null && !target.isClickable) target = target.parent
+                    if (target != null &&
+                        target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                    ) return label
+                }
+            }
+        }
+        return null
+    }
+
     override fun onInterrupt() = cursor.clear()
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -101,6 +161,10 @@ class PilotAccessibilityService : AccessibilityService() {
     }
 
     private fun clear() {
+        // No foreground signal from a dead service: clear it so a stale
+        // "Muse in foreground" cannot pause wake listening forever.
+        lastWakeForegroundPkg = null
+        gg.neighbor.musedive.bridge.WakeForeground.write(this, "")
         bridge?.stop()
         bridge = null
         companionFace?.stop()

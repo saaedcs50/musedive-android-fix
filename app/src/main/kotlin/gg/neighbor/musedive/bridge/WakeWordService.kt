@@ -146,6 +146,10 @@ class WakeWordService : Service() {
         var listening = false
         var yielding = false // after a trigger, while Muse has its conversation
         var yieldedAt = 0L
+        var cooldownUntil = 0L // no re-trigger before this, whatever else happens
+        var pauseReason = "" // last logged pause reason; log transitions only
+        var museForeground = false
+        var lastForegroundCheck = 0L
         var firstReadDone = false
         var firstDecodeDone = false
         var lastHeartbeat = 0L
@@ -153,24 +157,54 @@ class WakeWordService : Service() {
         var decodeCount = 0L
         var restarts = 0
             while (running) {
+                val now = SystemClock.elapsedRealtime()
                 if (yielding) {
+                    // Cooldown after a trigger: never re-trigger immediately.
                     // Our recording is stopped, so any active one is someone else's. Muse's spoken
                     // answer is playback, so wait for that too, but not forever (music).
-                    val waited = SystemClock.elapsedRealtime() - yieldedAt
-                    if (waited >= 8_000 && audio.activeRecordingConfigurations.isEmpty() &&
+                    val waited = now - yieldedAt
+                    if (now >= cooldownUntil && audio.activeRecordingConfigurations.isEmpty() &&
                         (!audio.isMusicActive || waited >= 60_000)
                     ) yielding = false
                 }
-                // Release the microphone during calls and Muse's turn, not just ignore it.
-                if (yielding || audio.mode != AudioManager.MODE_NORMAL) {
+                // Foreground package from the accessibility service (file, throttled read).
+                if (now - lastForegroundCheck >= 250) {
+                    lastForegroundCheck = now
+                    museForeground = WakeForeground.museInForeground(this)
+                }
+                // Someone else recording (dictation, voice note, another assistant):
+                // our own configuration carries our AudioRecord session id
+                // (getClientUid is a system API, so session id is the public route).
+                val otherRecording = Build.VERSION.SDK_INT >= 28 &&
+                    audio.activeRecordingConfigurations.any {
+                        it.clientAudioSessionId != record!!.audioSessionId
+                    }
+                val reasons = buildList {
+                    if (yielding) add("cooldown-after-trigger")
+                    if (audio.mode != AudioManager.MODE_NORMAL) add("call")
+                    // Talking to Muse itself: saying the name while dictating
+                    // must not reopen Muse and kill the recording (test22).
+                    if (museForeground) add("muse-foreground")
+                    if (otherRecording) add("other-app-recording")
+                }
+                // Release the microphone while paused, not just ignore it.
+                if (reasons.isNotEmpty()) {
+                    val reason = reasons.joinToString("+")
                     if (listening) {
                         record!!.stop(); listening = false
                         // Fresh stream: audio heard before the pause must not trigger after it.
                         stream!!.release(); stream = null
                         stream = spotter.createStream()
-                        WakeDiag.stage(this, "paused")
                     }
-                    Thread.sleep(500); continue
+                    if (reason != pauseReason) {
+                        pauseReason = reason
+                        WakeDiag.stage(this, "paused: $reason")
+                    }
+                    Thread.sleep(250); continue
+                }
+                if (pauseReason.isNotEmpty()) {
+                    WakeDiag.stage(this, "resumed (was: $pauseReason)")
+                    pauseReason = ""
                 }
                 if (!listening) {
                     record!!.startRecording()
@@ -219,6 +253,8 @@ class WakeWordService : Service() {
                         spotter.reset(stream!!)
                         yielding = true
                         yieldedAt = SystemClock.elapsedRealtime()
+                        cooldownUntil = yieldedAt + COOLDOWN_MS
+                        WakeDiag.stage(this, "cooldown ${COOLDOWN_MS}ms after trigger")
                         onWake()
                         break
                     }
@@ -274,6 +310,7 @@ class WakeWordService : Service() {
     companion object {
         private const val CHANNEL = "wake-phrase"
         private const val NOTIF_ID = 4712
+        private const val COOLDOWN_MS = 20_000L
         const val ACTION_STOP = "gg.neighbor.musedive.WAKE_STOP"
     }
 }

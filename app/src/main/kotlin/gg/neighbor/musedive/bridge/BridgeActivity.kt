@@ -90,6 +90,25 @@ class BridgeActivity : Activity() {
                 }.onFailure { state.text = "السمع مشتغلش: ${it.javaClass.simpleName}: ${it.message}" }
             }
         }
+        // What the wake phrase does: open the app, open the assistant ready
+        // for voice input, or open a voice call. Default: voice.
+        val wakeAction = Button(this).apply {
+            fun label() = "لما أقول يا لانا: " + when (prefs.getString("wake_action", "voice")) {
+                "app" -> "افتح التطبيق"
+                "call" -> "افتح مكالمة صوتية"
+                else -> "افتح المساعد جاهز للكلام"
+            }
+            text = label()
+            setOnClickListener {
+                val next = when (prefs.getString("wake_action", "voice")) {
+                    "voice" -> "call"
+                    "call" -> "app"
+                    else -> "voice"
+                }
+                prefs.edit().putString("wake_action", next).commit()
+                text = label()
+            }
+        }
         val wakeOff = Button(this).apply {
             text = "إيقاف السمع"
             setOnClickListener {
@@ -119,10 +138,12 @@ class BridgeActivity : Activity() {
                 startActivity(Intent(this@BridgeActivity, gg.neighbor.musedive.context.ContextActivity::class.java))
             }
         }
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 160, 48, 48)
-            listOf(url, key, save, refresh, halt, resume, wakeOn, wakeOff, diagnose, contextButton, state).forEach { addView(it) }
+        setContentView(ScrollView(this).apply {
+            addView(LinearLayout(this@BridgeActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(48, 160, 48, 48)
+                listOf(url, key, save, refresh, halt, resume, wakeOn, wakeAction, wakeOff, diagnose, contextButton, state).forEach { addView(it) }
+            })
         })
         // The listener does not survive a reboot or a process kill; opening this screen restores it.
         // It runs in the isolated :wake process and this call is guarded, so a wake
